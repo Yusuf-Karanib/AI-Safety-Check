@@ -124,6 +124,12 @@ export interface FragmentedBullyingDetection {
   combined_excerpt: string;
   combined_category: SafetyStatus;
   combined_is_bullying: boolean;
+  // The sentiment of the COMBINED text. When escalation fires, the caller
+  // should adopt this sentiment for downstream consumers (karma, alerts,
+  // response payload) — the original message's sentiment understates the
+  // severity (e.g. "loser" alone reads Neutral; "you are such a loser"
+  // reads Hostile).
+  combined_sentiment: Sentiment;
 }
 
 export interface FragmentedBullyingCheckInput {
@@ -168,5 +174,6 @@ export async function checkFragmentedBullying(
     combined_excerpt: combined.length > 200 ? `${combined.slice(0, 197)}...` : combined,
     combined_category: combinedResult.category,
     combined_is_bullying: combinedResult.is_bullying,
+    combined_sentiment: combinedResult.sentiment,
   };
 }
