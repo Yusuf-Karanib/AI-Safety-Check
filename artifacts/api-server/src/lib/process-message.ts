@@ -3,6 +3,7 @@ import { scanForGrooming, type GroomingPatternType } from "./safety-scanner";
 import { scanPii, type PiiRisk } from "./safety-filters";
 import { translateForParent, type TranslationResult } from "./translation-service";
 import { generateAlternatives, type PoliteAlternative } from "./social-coach";
+import { MODERATOR_SYSTEM } from "./system-prompts";
 import { logger } from "./logger";
 
 export type DetectedLanguage = "en" | "ar";
@@ -141,14 +142,13 @@ async function runAiCheck(
   const response = await anthropic.messages.create({
     model: "claude-haiku-4-5",
     max_tokens: 8192,
+    system: MODERATOR_SYSTEM,
     messages: [
       {
         role: "user",
-        content: `You are a child-safety content moderator analysing a chat message between children. The message below is in ${langName}.
+        content: `Analyse this single ${langName} chat message a child is about to send.
 
 ${langInstruction}
-
-Return ONLY a raw JSON object — no markdown, no code fences, no extra text.
 
 Determine ALL of the following:
 

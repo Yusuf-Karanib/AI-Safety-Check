@@ -1,4 +1,5 @@
 import { anthropic } from "@workspace/integrations-anthropic-ai";
+import { TRANSLATOR_SYSTEM } from "./system-prompts";
 import { logger } from "./logger";
 
 export type Language = "en" | "ar";
@@ -34,19 +35,11 @@ export async function translateForParent(
     const response = await anthropic.messages.create({
       model: "claude-haiku-4-5",
       max_tokens: 8192,
+      system: TRANSLATOR_SYSTEM,
       messages: [
         {
           role: "user",
-          content: `You are a professional translator producing a parent-facing translation of a child's chat message that has been flagged by a safety system.
-
-Translate the following message from ${sourceName} into ${targetName}.
-
-Strict rules:
-- Preserve the EMOTIONAL TONE and REGISTER. Slang stays as the natural ${targetName} equivalent. Aggressive language stays aggressive. Pleading stays pleading. Do NOT soften, sanitize, or polite-wash the translation — the parent needs to see what was actually said.
-- Preserve cultural context. Use natural, idiomatic ${targetName} a parent would actually say, not a literal word-for-word translation. Adapt idioms to their closest cultural equivalent.
-- Keep proper nouns, brand names, app names (Discord, Snapchat, Instagram, TikTok, etc.), URLs, phone numbers, and addresses EXACTLY as they appear in the original. Do not translate or transliterate them.
-- If the original is already in ${targetName} or contains no translatable text, return it unchanged.
-- Output ONLY the translated text. No quotes, no labels, no explanation, no markdown, no code fences.
+          content: `Translate the message below from ${sourceName} into ${targetName}, following all rules in your persona. Output ONLY the translated text.
 
 Message to translate:
 ${text}`,

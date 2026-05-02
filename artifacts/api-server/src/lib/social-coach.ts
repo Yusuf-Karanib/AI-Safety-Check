@@ -1,5 +1,6 @@
 import { anthropic } from "@workspace/integrations-anthropic-ai";
 import { detectLanguage, type Language } from "./translation-service";
+import { SOCIAL_COACH_SYSTEM } from "./system-prompts";
 import { logger } from "./logger";
 
 export type AlternativeKind = "deflect" | "i_statement" | "neutral_rewrite";
@@ -53,22 +54,13 @@ export async function generateAlternatives(
     const response = await anthropic.messages.create({
       model: "claude-haiku-4-5",
       max_tokens: 8192,
+      system: SOCIAL_COACH_SYSTEM,
       messages: [
         {
           role: "user",
-          content: `You are a social-emotional coach for children aged 8–14. A child just tried to send a message that is mean, aggressive, or hurtful. Your job is to give them THREE different polite alternatives so they can pick whichever feels closest to what they actually meant.
+          content: `A child just tried to send the message below. The message is in ${langName}. ${langInstruction}
 
-The original message is in ${langName}. ${langInstruction}
-
-You MUST return three alternatives, in this exact order and style:
-
-1. "deflect" — Reframe the situation externally, away from the other person. Example for "You are a loser": "That was a tough game."
-2. "i_statement" — Name the child's own feeling using "I" / "أنا". Example: "I'm frustrated right now."
-3. "neutral_rewrite" — A calm, polite version of what they were trying to say, with the cruelty removed.
-
-Then write ONE short coaching_tip (1 sentence, in ${langName}) that helps the child understand WHY rephrasing helps — not a lecture, just a friendly nudge.
-
-Return ONLY a raw JSON object — no markdown, no code fences, no extra text.
+Produce three alternatives in the exact order specified by your persona (deflect, i_statement, neutral_rewrite), plus one short coaching_tip in ${langName}.
 
 Format:
 {
