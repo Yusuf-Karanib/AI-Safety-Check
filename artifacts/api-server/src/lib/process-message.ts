@@ -1,5 +1,6 @@
 import { anthropic } from "@workspace/integrations-anthropic-ai";
 import { scanForGrooming, type GroomingPatternType } from "./safety-scanner";
+import { translateForParent, type TranslationResult } from "./translation-service";
 import { logger } from "./logger";
 
 export type DetectedLanguage = "en" | "ar";
@@ -12,6 +13,13 @@ export type FlagCategory =
   | "inappropriate"
   | "grooming";
 
+export interface ParentAlert {
+  triggered: true;
+  reason: string;
+  categories: FlagCategory[];
+  translation: TranslationResult;
+}
+
 export interface ProcessMessageResult {
   isSafe: boolean;
   detectedLanguage: DetectedLanguage;
@@ -20,6 +28,7 @@ export interface ProcessMessageResult {
   high_priority_alert: boolean;
   grooming_patterns?: GroomingPatternType[];
   matched_phrases?: string[];
+  parent_alert?: ParentAlert;
 }
 
 // ─── Language detection ──────────────────────────────────────────────────────
@@ -158,10 +167,12 @@ export async function processMessage(text: string): Promise<ProcessMessageResult
     );
   }
 
+  const dedupedFlags = [...new Set(flags)];
+
   const result: ProcessMessageResult = {
     isSafe,
     detectedLanguage,
-    flags: [...new Set(flags)],
+    flags: dedupedFlags,
     suggestedText,
     high_priority_alert: groomingScan.high_priority_alert,
   };
@@ -169,6 +180,19 @@ export async function processMessage(text: string): Promise<ProcessMessageResult
   if (groomingScan.high_priority_alert) {
     result.grooming_patterns = groomingScan.patterns_matched;
     result.matched_phrases = groomingScan.matched_phrases;
+  }
+
+  // For any flagged message, translate so the parent can read it in either language.
+  if (!isSafe) {
+    const translation = await translateForParent(text, detectedLanguage);
+    result.parent_alert = {
+      triggered: true,
+      reason: groomingScan.high_priority_alert
+        ? "Possible grooming or unsafe data request detected."
+        : "Message flagged by safety filters.",
+      categories: dedupedFlags,
+      translation,
+    };
   }
 
   return result;
