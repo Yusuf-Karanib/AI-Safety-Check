@@ -11,7 +11,13 @@ export const childMessagesTable = pgTable(
     content: text("content").notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
-  (t) => [index("child_messages_connection_idx").on(t.connectionId, t.createdAt)],
+  (t) => [
+    index("child_messages_connection_idx").on(t.connectionId, t.createdAt),
+    // Required by the context-buffer fragmented-bullying lookup (per-sender,
+    // last-N within a time window) and by the access-control daily-message
+    // count query. Both filter by senderId and order by createdAt.
+    index("child_messages_sender_idx").on(t.senderId, t.createdAt),
+  ],
 );
 
 export const insertChildMessageSchema = createInsertSchema(childMessagesTable).omit({
