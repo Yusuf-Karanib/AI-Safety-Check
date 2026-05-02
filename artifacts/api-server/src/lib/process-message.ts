@@ -5,7 +5,10 @@ import { translateForParent, type TranslationResult } from "./translation-servic
 import { generateAlternatives, type PoliteAlternative } from "./social-coach";
 import { MODERATOR_SYSTEM } from "./system-prompts";
 import { applyKarma, type KarmaUpdateResult } from "./karma-engine";
+import { dispatchCriticalAlertAsync } from "./alert-dispatcher";
 import { logger } from "./logger";
+
+export type { GroomingPatternType } from "./safety-scanner";
 
 export type DetectedLanguage = "en" | "ar";
 
@@ -239,6 +242,7 @@ function deriveStatus(
 export async function processMessage(
   text: string,
   senderId?: string,
+  connectionId?: string,
 ): Promise<ProcessMessageResult> {
   // ── Step 1: Language detection ────────────────────────────────────────────
   const language = detectLanguage(text);
@@ -278,6 +282,26 @@ export async function processMessage(
         "kindness_level_up",
       );
     }
+  }
+
+  // ── Step 4b: Critical-flag alert dispatch (fire-and-forget) ───────────────
+  // The dispatcher decides internally whether the flag set warrants an alert
+  // (grooming / phone / email / address). We do NOT await — Resend/Twilio
+  // latency or outages must never delay the moderation response. The
+  // dispatcher swallows its own errors and logs them.
+  if (senderId) {
+    dispatchCriticalAlertAsync({
+      senderId,
+      connectionId,
+      originalText: text,
+      language,
+      status,
+      flags: dedupedFlags,
+      sentiment: aiResult.sentiment,
+      groomingPatterns: groomingScan.high_priority_alert
+        ? groomingScan.patterns_matched
+        : undefined,
+    });
   }
 
   if (groomingScan.high_priority_alert) {
