@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { anthropic } from "@workspace/integrations-anthropic-ai";
 import { scanForPii } from "../lib/pii-filter";
+import { translateForParent, type TranslationResult } from "../lib/translation-service";
 
 const router = Router();
 
@@ -15,6 +16,7 @@ interface ModerationResult {
     reason: string;
     categories: string[];
     flagged_excerpt: string;
+    translation?: TranslationResult;
   };
 }
 
@@ -30,10 +32,11 @@ router.post("/check-message", async (req, res) => {
   const piiResult = await scanForPii(message);
 
   if (piiResult.has_pii && piiResult.parent_alert) {
+    const translation = await translateForParent(message);
     const result: ModerationResult = {
       status: "Critical_Review",
       pii_detected: piiResult.categories,
-      parent_alert: piiResult.parent_alert,
+      parent_alert: { ...piiResult.parent_alert, translation },
     };
     res.json(result);
     return;
@@ -91,6 +94,18 @@ ${message}`,
     result = JSON.parse(cleaned) as ModerationResult;
   } catch {
     result = { status: "inappropriate", polite_alternative: cleaned };
+  }
+
+  if (result.status !== "approved") {
+    const translation = await translateForParent(message);
+    result.parent_alert = {
+      triggered: true,
+      reason: `Message flagged as ${result.status}.`,
+      categories: [result.status],
+      flagged_excerpt: message,
+      translation,
+      ...(result.parent_alert ?? {}),
+    };
   }
 
   res.json(result);
