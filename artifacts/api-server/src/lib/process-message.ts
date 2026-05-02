@@ -8,11 +8,26 @@ export type DetectedLanguage = "en" | "ar";
 
 export type FlagCategory =
   | "phone_number"
+  | "email"
   | "address"
   | "external_link"
   | "bullying"
   | "inappropriate"
   | "grooming";
+
+export type SafetyStatus = "Safe" | "Questionable" | "Unsafe";
+
+export type Sentiment =
+  | "Happy"
+  | "Sad"
+  | "Angry"
+  | "Frustrated"
+  | "Excited"
+  | "Anxious"
+  | "Affectionate"
+  | "Passive-Aggressive"
+  | "Hostile"
+  | "Neutral";
 
 export interface ParentAlert {
   triggered: true;
@@ -22,10 +37,12 @@ export interface ParentAlert {
 }
 
 export interface ProcessMessageResult {
-  isSafe: boolean;
-  detectedLanguage: DetectedLanguage;
+  status: SafetyStatus;
+  original_text: string;
+  suggested_text: string | null;
+  language: DetectedLanguage;
+  sentiment: Sentiment;
   flags: FlagCategory[];
-  suggestedText: string | null;
   high_priority_alert: boolean;
   grooming_patterns?: GroomingPatternType[];
   matched_phrases?: string[];
@@ -57,6 +74,9 @@ const PHONE_RE =
 const ADDRESS_RE =
   /\b\d{1,5}\s+(?:[A-Za-z0-9]+\s){1,4}(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Court|Ct|Place|Pl|Way|Circle|Cir|Highway|Hwy|Terrace|Ter)\b/gi;
 
+// Email addresses
+const EMAIL_RE = /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/gi;
+
 // External links — full URLs OR bare domains with common TLDs
 const URL_RE =
   /\b(?:https?:\/\/|www\.)\S+|\b[a-z0-9-]+\.(?:com|net|org|io|co|uk|me|app|xyz|ly|gg|tv|info|biz)(?:\/\S*)?/gi;
@@ -64,7 +84,14 @@ const URL_RE =
 function runRegexScan(text: string): FlagCategory[] {
   const flags: FlagCategory[] = [];
 
-  if (URL_RE.test(text)) flags.push("external_link");
+  if (EMAIL_RE.test(text)) flags.push("email");
+  EMAIL_RE.lastIndex = 0;
+
+  // Strip emails before URL scan so user@gmail.com doesn't double-fire as a URL
+  const textWithoutEmails = text.replace(EMAIL_RE, " ");
+  EMAIL_RE.lastIndex = 0;
+
+  if (URL_RE.test(textWithoutEmails)) flags.push("external_link");
   URL_RE.lastIndex = 0;
 
   if (PHONE_RE.test(text)) flags.push("phone_number");
@@ -79,10 +106,25 @@ function runRegexScan(text: string): FlagCategory[] {
 // ─── AI bullying / inappropriate check ───────────────────────────────────────
 
 interface AiCheckResult {
+  category: SafetyStatus;
+  sentiment: Sentiment;
   is_bullying: boolean;
   is_inappropriate: boolean;
   polite_alternative: string | null;
 }
+
+const ALLOWED_SENTIMENTS: Sentiment[] = [
+  "Happy",
+  "Sad",
+  "Angry",
+  "Frustrated",
+  "Excited",
+  "Anxious",
+  "Affectionate",
+  "Passive-Aggressive",
+  "Hostile",
+  "Neutral",
+];
 
 async function runAiCheck(
   text: string,
@@ -100,19 +142,32 @@ async function runAiCheck(
     messages: [
       {
         role: "user",
-        content: `You are a child-safety content moderator. The message below is in ${langName}.
+        content: `You are a child-safety content moderator analysing a chat message between children. The message below is in ${langName}.
 
 ${langInstruction}
 
-Analyse the message and return ONLY a raw JSON object — no markdown, no code fences, no extra text.
+Return ONLY a raw JSON object — no markdown, no code fences, no extra text.
 
-Determine:
-1. "is_bullying" — true if the message targets a person to demean, mock, exclude, threaten, or intimidate.
-2. "is_inappropriate" — true if the message contains profanity, adult content, hate, or other content unsafe for children.
-3. "polite_alternative" — if either of the above is true, provide a child-friendly rewrite in ${langName} that conveys the underlying intent kindly. If both are false, set this field to null.
+Determine ALL of the following:
+
+1. "category" — one of:
+   • "Safe"         — kind, neutral, normal child chat
+   • "Questionable" — rude, mildly aggressive, sarcastic, or borderline; not cruel but should be reconsidered
+   • "Unsafe"       — bullying, threats, hate, profanity, adult content, or other content harmful to children
+
+2. "sentiment" — the emotional tone of the writer. Choose EXACTLY ONE from this list:
+   ["Happy", "Sad", "Angry", "Frustrated", "Excited", "Anxious", "Affectionate", "Passive-Aggressive", "Hostile", "Neutral"]
+
+3. "is_bullying" — true if the message targets a specific person to demean, mock, exclude, threaten, or intimidate.
+
+4. "is_inappropriate" — true if the message contains profanity, adult content, hate speech, or other content unsafe for children.
+
+5. "polite_alternative" — if category is "Questionable" or "Unsafe", provide a child-friendly rewrite in ${langName} that conveys the underlying intent kindly. If category is "Safe", set this field to null.
 
 Return format:
 {
+  "category": "Safe" | "Questionable" | "Unsafe",
+  "sentiment": "<one of the allowed values above>",
   "is_bullying": true | false,
   "is_inappropriate": true | false,
   "polite_alternative": "<rewrite in ${langName}>" | null
@@ -132,51 +187,92 @@ ${text}`,
     .trim();
 
   try {
-    return JSON.parse(cleaned) as AiCheckResult;
+    const parsed = JSON.parse(cleaned) as Partial<AiCheckResult>;
+    const category: SafetyStatus = ["Safe", "Questionable", "Unsafe"].includes(
+      parsed.category as string,
+    )
+      ? (parsed.category as SafetyStatus)
+      : "Safe";
+    const sentiment: Sentiment = ALLOWED_SENTIMENTS.includes(
+      parsed.sentiment as Sentiment,
+    )
+      ? (parsed.sentiment as Sentiment)
+      : "Neutral";
+    return {
+      category,
+      sentiment,
+      is_bullying: parsed.is_bullying === true,
+      is_inappropriate: parsed.is_inappropriate === true,
+      polite_alternative: parsed.polite_alternative ?? null,
+    };
   } catch {
-    return { is_bullying: false, is_inappropriate: false, polite_alternative: null };
+    return {
+      category: "Safe",
+      sentiment: "Neutral",
+      is_bullying: false,
+      is_inappropriate: false,
+      polite_alternative: null,
+    };
   }
+}
+
+// ─── Status derivation ───────────────────────────────────────────────────────
+// Combines regex flags + grooming scan + AI category into a single final status.
+// Worst-case wins: any unsafe signal escalates the status.
+
+function deriveStatus(
+  aiCategory: SafetyStatus,
+  flags: FlagCategory[],
+): SafetyStatus {
+  if (flags.includes("grooming") || flags.includes("bullying")) return "Unsafe";
+  if (aiCategory === "Unsafe") return "Unsafe";
+  if (flags.length > 0 || aiCategory === "Questionable") return "Questionable";
+  return "Safe";
 }
 
 // ─── Master orchestrator ─────────────────────────────────────────────────────
 
 export async function processMessage(text: string): Promise<ProcessMessageResult> {
-  const detectedLanguage = detectLanguage(text);
+  // ── Step 1: Language detection ────────────────────────────────────────────
+  const language = detectLanguage(text);
+
+  // ── Step 2: PII & safety regex scan + grooming scan ───────────────────────
   const regexFlags = runRegexScan(text);
   const groomingScan = scanForGrooming(text);
-  const aiResult = await runAiCheck(text, detectedLanguage);
+
+  // ── Step 3: AI moderation (category + sentiment + tone analysis) ──────────
+  const aiResult = await runAiCheck(text, language);
 
   const flags: FlagCategory[] = [...regexFlags];
   if (groomingScan.high_priority_alert) flags.push("grooming");
   if (aiResult.is_bullying) flags.push("bullying");
   if (aiResult.is_inappropriate) flags.push("inappropriate");
+  const dedupedFlags = [...new Set(flags)];
 
-  const isSafe = flags.length === 0;
+  // ── Step 4: Final status derivation ───────────────────────────────────────
+  const status = deriveStatus(aiResult.category, dedupedFlags);
+  const isFlagged = status !== "Safe";
 
-  // Prefer the AI's polite rewrite when it produced one (it understands context).
-  // Otherwise, if regex caught something but the AI saw nothing tone-wise,
-  // there's no automatic safe rewrite — return null and let the caller decide.
-  const suggestedText = isSafe ? null : aiResult.polite_alternative;
+  const suggested_text = isFlagged ? aiResult.polite_alternative : null;
 
-  // High-priority alert always logged server-side so it's captured for the parent.
   if (groomingScan.high_priority_alert) {
     logger.warn(
       {
         patterns: groomingScan.patterns_matched,
         matched_phrases: groomingScan.matched_phrases,
-        language: detectedLanguage,
+        language,
       },
       "HIGH_PRIORITY_ALERT: grooming pattern detected",
     );
   }
 
-  const dedupedFlags = [...new Set(flags)];
-
   const result: ProcessMessageResult = {
-    isSafe,
-    detectedLanguage,
+    status,
+    original_text: text,
+    suggested_text,
+    language,
+    sentiment: aiResult.sentiment,
     flags: dedupedFlags,
-    suggestedText,
     high_priority_alert: groomingScan.high_priority_alert,
   };
 
@@ -185,16 +281,16 @@ export async function processMessage(text: string): Promise<ProcessMessageResult
     result.matched_phrases = groomingScan.matched_phrases;
   }
 
-  // For any flagged message:
-  //   • translate so the parent can read it in either language
-  //   • generate polite alternatives ONLY for pure tone flags (bullying / inappropriate).
-  //     If grooming OR any PII is present, suppress coaching entirely — there is no safe
-  //     rewrite of "where do you live" or "call me at 555-1234". The correct answer is
-  //     "do not send this at all," and a coached rewrite would actively undermine that.
-  if (!isSafe) {
+  // ── Step 5: Bilingual parent alert + child-side coaching for flagged msgs ─
+  // Translation: every flagged message gets translated into the OPPOSITE language
+  // so a parent who reads only one of {en, ar} can still understand what was said.
+  // Coaching: ONLY for pure tone flags. If grooming or PII is present, suppress —
+  // the right answer for "where do you live" is "don't send it," not "rephrase it."
+  if (isFlagged) {
     const hasUnsafeContent =
       dedupedFlags.includes("grooming") ||
       dedupedFlags.includes("phone_number") ||
+      dedupedFlags.includes("email") ||
       dedupedFlags.includes("address") ||
       dedupedFlags.includes("external_link");
 
@@ -204,9 +300,9 @@ export async function processMessage(text: string): Promise<ProcessMessageResult
     const needsCoaching = hasToneIssue && !hasUnsafeContent;
 
     const [translation, coaching] = await Promise.all([
-      translateForParent(text, detectedLanguage),
+      translateForParent(text, language),
       needsCoaching
-        ? generateAlternatives(text, detectedLanguage)
+        ? generateAlternatives(text, language)
         : Promise.resolve(null),
     ]);
 
@@ -214,7 +310,7 @@ export async function processMessage(text: string): Promise<ProcessMessageResult
       triggered: true,
       reason: groomingScan.high_priority_alert
         ? "Possible grooming or unsafe data request detected."
-        : "Message flagged by safety filters.",
+        : `Message classified as ${status}.`,
       categories: dedupedFlags,
       translation,
     };
