@@ -6,6 +6,14 @@ import { logger } from "./lib/logger";
 
 const app: Express = express();
 
+// This artifact runs behind the Replit shared proxy at localhost:80.
+// Without `trust proxy`, every request appears to come from the proxy's
+// loopback address, which collapses the rate-limiter's IP-fallback bucket
+// into a single global one and breaks the limiter for unauthenticated
+// callers. Trust exactly one hop (the shared proxy) — never `true`, which
+// would let any client spoof X-Forwarded-For.
+app.set("trust proxy", 1);
+
 app.use(
   pinoHttp({
     logger,
