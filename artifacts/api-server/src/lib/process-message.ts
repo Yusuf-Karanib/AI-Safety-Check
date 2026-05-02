@@ -1,4 +1,6 @@
 import { anthropic } from "@workspace/integrations-anthropic-ai";
+import { scanForGrooming, type GroomingPatternType } from "./safety-scanner";
+import { logger } from "./logger";
 
 export type DetectedLanguage = "en" | "ar";
 
@@ -7,13 +9,17 @@ export type FlagCategory =
   | "address"
   | "external_link"
   | "bullying"
-  | "inappropriate";
+  | "inappropriate"
+  | "grooming";
 
 export interface ProcessMessageResult {
   isSafe: boolean;
   detectedLanguage: DetectedLanguage;
   flags: FlagCategory[];
   suggestedText: string | null;
+  high_priority_alert: boolean;
+  grooming_patterns?: GroomingPatternType[];
+  matched_phrases?: string[];
 }
 
 // ─── Language detection ──────────────────────────────────────────────────────
@@ -125,9 +131,11 @@ ${text}`,
 export async function processMessage(text: string): Promise<ProcessMessageResult> {
   const detectedLanguage = detectLanguage(text);
   const regexFlags = runRegexScan(text);
+  const groomingScan = scanForGrooming(text);
   const aiResult = await runAiCheck(text, detectedLanguage);
 
   const flags: FlagCategory[] = [...regexFlags];
+  if (groomingScan.high_priority_alert) flags.push("grooming");
   if (aiResult.is_bullying) flags.push("bullying");
   if (aiResult.is_inappropriate) flags.push("inappropriate");
 
@@ -138,10 +146,30 @@ export async function processMessage(text: string): Promise<ProcessMessageResult
   // there's no automatic safe rewrite — return null and let the caller decide.
   const suggestedText = isSafe ? null : aiResult.polite_alternative;
 
-  return {
+  // High-priority alert always logged server-side so it's captured for the parent.
+  if (groomingScan.high_priority_alert) {
+    logger.warn(
+      {
+        patterns: groomingScan.patterns_matched,
+        matched_phrases: groomingScan.matched_phrases,
+        language: detectedLanguage,
+      },
+      "HIGH_PRIORITY_ALERT: grooming pattern detected",
+    );
+  }
+
+  const result: ProcessMessageResult = {
     isSafe,
     detectedLanguage,
     flags: [...new Set(flags)],
     suggestedText,
+    high_priority_alert: groomingScan.high_priority_alert,
   };
+
+  if (groomingScan.high_priority_alert) {
+    result.grooming_patterns = groomingScan.patterns_matched;
+    result.matched_phrases = groomingScan.matched_phrases;
+  }
+
+  return result;
 }
