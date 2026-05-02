@@ -5,6 +5,7 @@ import messagesRouter from "./messages";
 import relationshipSummaryRouter from "./relationship-summary";
 import processMessageRouter from "./process-message";
 import sentimentRouter from "./sentiment";
+import coachRouter from "./coach";
 
 const router: IRouter = Router();
 
@@ -14,5 +15,6 @@ router.use(messagesRouter);
 router.use(relationshipSummaryRouter);
 router.use(processMessageRouter);
 router.use(sentimentRouter);
+router.use(coachRouter);
 
 export default router;
