@@ -6,6 +6,10 @@ import { generateAlternatives, type PoliteAlternative } from "./social-coach";
 import { MODERATOR_SYSTEM } from "./system-prompts";
 import { applyKarma, type KarmaUpdateResult } from "./karma-engine";
 import { dispatchCriticalAlertAsync } from "./alert-dispatcher";
+import {
+  checkFragmentedBullying,
+  type FragmentedBullyingDetection,
+} from "./context-buffer";
 import { logger } from "./logger";
 
 export type { GroomingPatternType } from "./safety-scanner";
@@ -57,6 +61,7 @@ export interface ProcessMessageResult {
   alternatives?: PoliteAlternative[];
   coaching_tip?: string;
   karma?: KarmaUpdateResult;
+  fragmented_bullying?: FragmentedBullyingDetection;
 }
 
 // ─── Language detection ──────────────────────────────────────────────────────
@@ -261,13 +266,61 @@ export async function processMessage(
   if (aiResult.is_inappropriate) flags.push("inappropriate");
   const dedupedFlags = [...new Set(flags)];
 
-  // ── Step 4: Final status derivation ───────────────────────────────────────
-  const status = deriveStatus(aiResult.category, dedupedFlags);
-  const isFlagged = status !== "Safe";
+  // ── Step 4: Initial status derivation ─────────────────────────────────────
+  let aiCategory: SafetyStatus = aiResult.category;
+  let status = deriveStatus(aiCategory, dedupedFlags);
 
+  // ── Step 4a: Fragmented-bullying check ────────────────────────────────────
+  // Re-moderates [recent fragments + current] as one string when the current
+  // message is short enough to plausibly be a fragment. If the combined text
+  // is meaningfully worse than the individual one, we escalate BEFORE karma
+  // and alerts so they reflect the elevated state. Skipped when no senderId
+  // (no buffer to read) or when the message is already maxed at Unsafe.
+  let fragmented: FragmentedBullyingDetection | null = null;
+  if (senderId) {
+    fragmented = await checkFragmentedBullying({
+      senderId,
+      currentText: text,
+      language,
+      individualResult: {
+        category: aiResult.category,
+        sentiment: aiResult.sentiment,
+        is_bullying: aiResult.is_bullying,
+        is_inappropriate: aiResult.is_inappropriate,
+      },
+      moderate: async (combined, lang) => {
+        const r = await runAiCheck(combined, lang);
+        return {
+          category: r.category,
+          sentiment: r.sentiment,
+          is_bullying: r.is_bullying,
+          is_inappropriate: r.is_inappropriate,
+        };
+      },
+    });
+
+    if (fragmented) {
+      // Fold the combined-text findings back into the result. We add the
+      // bullying flag (the canonical signal) and re-derive status so the
+      // worst-case-wins rule promotes us to Unsafe.
+      if (!dedupedFlags.includes("bullying")) dedupedFlags.push("bullying");
+      aiCategory = fragmented.combined_category;
+      status = deriveStatus(aiCategory, dedupedFlags);
+      logger.warn(
+        {
+          senderId,
+          messages_combined: fragmented.messages_combined,
+          combined_excerpt: fragmented.combined_excerpt,
+        },
+        "fragmented_bullying_detected",
+      );
+    }
+  }
+
+  const isFlagged = status !== "Safe";
   const suggested_text = isFlagged ? aiResult.polite_alternative : null;
 
-  // ── Step 4a: Karma update ─────────────────────────────────────────────────
+  // ── Step 4b: Karma update ─────────────────────────────────────────────────
   // Fired BEFORE the secondary AI calls (translate / coach) so that an Unsafe
   // message still penalises the child even if translation or coaching fails.
   // We have everything the engine needs (status + sentiment) at this point;
@@ -284,7 +337,7 @@ export async function processMessage(
     }
   }
 
-  // ── Step 4b: Critical-flag alert dispatch (fire-and-forget) ───────────────
+  // ── Step 4c: Critical-flag alert dispatch (fire-and-forget) ───────────────
   // The dispatcher decides internally whether the flag set warrants an alert
   // (grooming / phone / email / address). We do NOT await — Resend/Twilio
   // latency or outages must never delay the moderation response. The
@@ -372,6 +425,7 @@ export async function processMessage(
   }
 
   if (karma) result.karma = karma;
+  if (fragmented) result.fragmented_bullying = fragmented;
 
   return result;
 }
