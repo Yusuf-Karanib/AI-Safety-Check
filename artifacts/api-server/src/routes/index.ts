@@ -12,37 +12,37 @@ import karmaRouter from "./karma";
 import parentContactsRouter from "./parent-contacts";
 import alertsRouter from "./alerts";
 import { createMessageRateLimiter } from "../middleware/rate-limiter";
+import { accountStatusMiddleware } from "../middleware/account-status";
 
 const router: IRouter = Router();
 
-// ─── Unrate-limited routes (mounted FIRST, before the limiter) ──────────
+// ─── Unrate-limited routes (mounted FIRST, before any gating) ───────────
 // Health probes, parent admin reads, and alert hooks must always be
-// reachable. They never touch Anthropic.
+// reachable. They never touch Anthropic and they're often used by parents
+// or by ops, so account-status freezing for the child does not gate them.
 router.use(healthRouter);
 router.use(usageLimitsRouter);
 router.use(karmaRouter);
 router.use(parentContactsRouter);
 router.use(alertsRouter);
 
-// ─── Rate-limited routes (15 messages / minute / user) ──────────────────
+// ─── Gated routes (account status → rate limit → moderation) ────────────
 //
-// IMPORTANT — DO NOT WRAP EACH ROUTER WITH A SUB-ROUTER + LIMITER.
+// Order matters and is intentional:
+//   1. accountStatusMiddleware  → frozen users are 403'd immediately, so a
+//      frozen user pays NO Anthropic cost, consumes NO rate-limit budget,
+//      and writes NO fragmented-bullying buffer entries.
+//   2. messageLimiter           → active users are throttled to 15 req/min.
+//   3. <route handlers>         → only reached if both gates pass.
 //
-// Express routers without a path filter are evaluated in order until one
-// matches. If we mount each subRouter inside its own wrapper router that
-// also `.use(messageLimiter)`, the limiter fires once for every wrapper
-// Express considers — multiplicatively burning N tokens per request where
-// N is the position of the matching router in the list. This was tried
-// once and broke the 15/min spec (only ~3 requests succeeded). The
-// `router.use(messageLimiter)` line below mounts the limiter as a single
-// middleware that runs exactly once per request after the routing barrier,
-// so the bucket increments correctly.
+// IF YOU ADD A NEW MODERATION ROUTE: mount it BELOW these two `router.use`
+// calls. Anything mounted above bypasses both gates.
 //
-// IF YOU ADD A NEW MODERATION ROUTE: mount it BELOW this line. Anything
-// mounted above bypasses the rate limit and may call Anthropic without
-// throttling.
-const messageLimiter = createMessageRateLimiter();
-router.use(messageLimiter);
+// (See rate-limiter.ts for why we don't wrap each subRouter individually —
+// shared limiter instances mounted per-router cause multiplicative token
+// consumption.)
+router.use(accountStatusMiddleware());
+router.use(createMessageRateLimiter());
 
 router.use(checkMessageRouter);
 router.use(messagesRouter);
