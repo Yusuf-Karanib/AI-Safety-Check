@@ -102,7 +102,11 @@ async function runScenario({ label, sender, inRoom, outOfRoom, payload, expect }
     }
 
     if (expect.approved) {
-      if (senderBroadcasts.length !== 1) fail(`sender expected 1 broadcast, got ${senderBroadcasts.length}`);
+      // Sender is now excluded from receive_message broadcast (they get
+      // confirmation via message_status instead). Only OTHER in-room peers
+      // receive the broadcast.
+      if (senderBroadcasts.length !== 0)
+        fail(`sender should NOT receive own broadcast (got ${senderBroadcasts.length})`);
       inRoom.forEach((o, i) => {
         if (inRoomBroadcasts[i].length !== 1)
           fail(`in-room ${o.label} expected 1 broadcast, got ${inRoomBroadcasts[i].length}`);
@@ -171,6 +175,35 @@ async function main() {
   const s4 = collected.length === 1 && collected[0].code === "INVALID_PAYLOAD";
   console.log(`  ${s4 ? "✓ PASS" : "✗ FAIL"}`);
   results.push(s4);
+
+  // Scenario 5: send to a room the sender hasn't joined → NOT_IN_ROOM
+  console.log("\n── SCENARIO 5: send_message to room sender never joined → NOT_IN_ROOM ──");
+  const errs5 = collect(sender.socket, "error_event", 2000);
+  const recv5 = collect(peer.socket, "receive_message", 2000); // peer is in ROOM but sender will target a foreign room
+  sender.socket.emit("send_message",
+    { room: "foreign-room-sender-never-joined", text: "hi", senderId: "kid-x" },
+    (ack) => console.log("  ack", ack)
+  );
+  const [errs5out, recv5out] = await Promise.all([errs5, recv5]);
+  console.log("  errors:", errs5out, "  peer broadcasts:", recv5out.length);
+  const s5 = errs5out.length === 1 && errs5out[0].code === "NOT_IN_ROOM" && recv5out.length === 0;
+  console.log(`  ${s5 ? "✓ PASS" : "✗ FAIL"}`);
+  results.push(s5);
+
+  // Scenario 6: oversized payload → PAYLOAD_TOO_LARGE (no engine call)
+  console.log("\n── SCENARIO 6: oversized text (>2000 chars) → PAYLOAD_TOO_LARGE ──");
+  const errs6 = collect(sender.socket, "error_event", 2000);
+  const stat6 = collect(sender.socket, "message_status", 2000);
+  const huge = "x".repeat(2500);
+  sender.socket.emit("send_message",
+    { room: ROOM, text: huge, senderId: "kid-huge" },
+    (ack) => console.log("  ack", ack)
+  );
+  const [errs6out, stat6out] = await Promise.all([errs6, stat6]);
+  console.log("  errors:", errs6out, "  status events:", stat6out.length);
+  const s6 = errs6out.length === 1 && errs6out[0].code === "PAYLOAD_TOO_LARGE" && stat6out.length === 0;
+  console.log(`  ${s6 ? "✓ PASS" : "✗ FAIL"}`);
+  results.push(s6);
 
   sender.socket.disconnect();
   peer.socket.disconnect();
