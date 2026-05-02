@@ -1,10 +1,16 @@
 import { Router } from "express";
 import { db, childMessagesTable } from "@workspace/db";
+import { accessControl } from "../middleware/access-control";
 
 const router = Router();
 
-// Seed/log a child-to-child message — used by clients to record conversations
-router.post("/connections/:connectionId/messages", async (req, res) => {
+// Seed/log a child-to-child message — used by clients to record conversations.
+// The accessControl middleware short-circuits with HTTP 429 if the sender is
+// past their parent-defined bedtime or has hit their daily message cap.
+router.post(
+  "/connections/:connectionId/messages",
+  accessControl(),
+  async (req, res) => {
   const { connectionId } = req.params;
   const { senderId, content } = req.body as {
     senderId?: string;
@@ -24,6 +30,7 @@ router.post("/connections/:connectionId/messages", async (req, res) => {
     .returning();
 
   res.json(inserted);
-});
+  },
+);
 
 export default router;
