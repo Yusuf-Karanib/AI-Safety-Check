@@ -1,6 +1,7 @@
 import { anthropic } from "@workspace/integrations-anthropic-ai";
 import { scanForGrooming, type GroomingPatternType } from "./safety-scanner";
 import { translateForParent, type TranslationResult } from "./translation-service";
+import { generateAlternatives, type PoliteAlternative } from "./social-coach";
 import { logger } from "./logger";
 
 export type DetectedLanguage = "en" | "ar";
@@ -29,6 +30,8 @@ export interface ProcessMessageResult {
   grooming_patterns?: GroomingPatternType[];
   matched_phrases?: string[];
   parent_alert?: ParentAlert;
+  alternatives?: PoliteAlternative[];
+  coaching_tip?: string;
 }
 
 // ─── Language detection ──────────────────────────────────────────────────────
@@ -182,9 +185,31 @@ export async function processMessage(text: string): Promise<ProcessMessageResult
     result.matched_phrases = groomingScan.matched_phrases;
   }
 
-  // For any flagged message, translate so the parent can read it in either language.
+  // For any flagged message:
+  //   • translate so the parent can read it in either language
+  //   • generate polite alternatives ONLY for pure tone flags (bullying / inappropriate).
+  //     If grooming OR any PII is present, suppress coaching entirely — there is no safe
+  //     rewrite of "where do you live" or "call me at 555-1234". The correct answer is
+  //     "do not send this at all," and a coached rewrite would actively undermine that.
   if (!isSafe) {
-    const translation = await translateForParent(text, detectedLanguage);
+    const hasUnsafeContent =
+      dedupedFlags.includes("grooming") ||
+      dedupedFlags.includes("phone_number") ||
+      dedupedFlags.includes("address") ||
+      dedupedFlags.includes("external_link");
+
+    const hasToneIssue =
+      dedupedFlags.includes("bullying") || dedupedFlags.includes("inappropriate");
+
+    const needsCoaching = hasToneIssue && !hasUnsafeContent;
+
+    const [translation, coaching] = await Promise.all([
+      translateForParent(text, detectedLanguage),
+      needsCoaching
+        ? generateAlternatives(text, detectedLanguage)
+        : Promise.resolve(null),
+    ]);
+
     result.parent_alert = {
       triggered: true,
       reason: groomingScan.high_priority_alert
@@ -193,6 +218,11 @@ export async function processMessage(text: string): Promise<ProcessMessageResult
       categories: dedupedFlags,
       translation,
     };
+
+    if (coaching) {
+      result.alternatives = coaching.alternatives;
+      result.coaching_tip = coaching.coaching_tip;
+    }
   }
 
   return result;
