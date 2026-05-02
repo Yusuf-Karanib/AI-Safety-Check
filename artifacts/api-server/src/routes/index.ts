@@ -8,6 +8,7 @@ import sentimentRouter from "./sentiment";
 import coachRouter from "./coach";
 import vibeCheckRouter from "./vibe-check";
 import usageLimitsRouter from "./usage-limits";
+import karmaRouter from "./karma";
 
 const router: IRouter = Router();
 
@@ -20,5 +21,6 @@ router.use(sentimentRouter);
 router.use(coachRouter);
 router.use(vibeCheckRouter);
 router.use(usageLimitsRouter);
+router.use(karmaRouter);
 
 export default router;

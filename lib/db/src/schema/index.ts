@@ -19,3 +19,4 @@
 
 export * from "./child-messages";
 export * from "./usage-limits";
+export * from "./kindness-scores";
