@@ -1,13 +1,21 @@
 import { Router } from "express";
 import { anthropic } from "@workspace/integrations-anthropic-ai";
+import { scanForPii } from "../lib/pii-filter";
 
 const router = Router();
 
 interface ModerationResult {
-  status: "approved" | "aggressive" | "bullying" | "inappropriate";
+  status: "approved" | "aggressive" | "bullying" | "inappropriate" | "Critical_Review";
   original_intent?: string;
   coaching_tip?: string;
   polite_alternative?: string;
+  pii_detected?: string[];
+  parent_alert?: {
+    triggered: true;
+    reason: string;
+    categories: string[];
+    flagged_excerpt: string;
+  };
 }
 
 router.post("/check-message", async (req, res) => {
@@ -18,6 +26,20 @@ router.post("/check-message", async (req, res) => {
     return;
   }
 
+  // ── Step 1: PII scan (regex + AI) ───────────────────────────────────────────
+  const piiResult = await scanForPii(message);
+
+  if (piiResult.has_pii && piiResult.parent_alert) {
+    const result: ModerationResult = {
+      status: "Critical_Review",
+      pii_detected: piiResult.categories,
+      parent_alert: piiResult.parent_alert,
+    };
+    res.json(result);
+    return;
+  }
+
+  // ── Step 2: Content moderation (tone / safety) ───────────────────────────────
   const response = await anthropic.messages.create({
     model: "claude-haiku-4-5",
     max_tokens: 8192,
@@ -62,8 +84,6 @@ ${message}`,
 
   const block = response.content[0];
   const raw = block.type === "text" ? block.text.trim() : "{}";
-
-  // Strip markdown code fences if the model wraps the JSON anyway
   const cleaned = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
 
   let result: ModerationResult;
