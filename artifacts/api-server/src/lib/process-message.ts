@@ -1,5 +1,6 @@
 import { anthropic } from "@workspace/integrations-anthropic-ai";
 import { scanForGrooming, type GroomingPatternType } from "./safety-scanner";
+import { scanPii, type PiiRisk } from "./safety-filters";
 import { translateForParent, type TranslationResult } from "./translation-service";
 import { generateAlternatives, type PoliteAlternative } from "./social-coach";
 import { logger } from "./logger";
@@ -11,6 +12,7 @@ export type FlagCategory =
   | "email"
   | "address"
   | "external_link"
+  | "platform_mention"
   | "bullying"
   | "inappropriate"
   | "grooming";
@@ -64,43 +66,43 @@ function detectLanguage(text: string): DetectedLanguage {
 }
 
 // ─── Regex patterns ──────────────────────────────────────────────────────────
+// PII (phones, emails, address keywords, platform names) is delegated to the
+// shared scanPii() module. Generic external URLs and full street-style
+// addresses ("123 Maple Street") are still detected inline below.
 
-// Phone numbers — handles +1-555, (555) 123-4567, 555.123.4567, and international
-// 7+ consecutive digits (also catches Arabic-locale numbers entered in Latin digits)
-const PHONE_RE =
-  /(\+?\d{1,3}[\s.\-]?)?(\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]?\d{4})|\b\d{7,}\b/g;
-
-// Street addresses — number + 1–4 words + a street-type suffix
+// Numeric street address — number + 1–4 words + a street-type suffix
 const ADDRESS_RE =
   /\b\d{1,5}\s+(?:[A-Za-z0-9]+\s){1,4}(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Court|Ct|Place|Pl|Way|Circle|Cir|Highway|Hwy|Terrace|Ter)\b/gi;
-
-// Email addresses
-const EMAIL_RE = /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/gi;
 
 // External links — full URLs OR bare domains with common TLDs
 const URL_RE =
   /\b(?:https?:\/\/|www\.)\S+|\b[a-z0-9-]+\.(?:com|net|org|io|co|uk|me|app|xyz|ly|gg|tv|info|biz)(?:\/\S*)?/gi;
 
-function runRegexScan(text: string): FlagCategory[] {
-  const flags: FlagCategory[] = [];
+const PII_CATEGORY_TO_FLAG: Record<PiiRisk["category"], FlagCategory> = {
+  phone: "phone_number",
+  email: "email",
+  address: "address",
+  platform: "platform_mention",
+};
 
-  if (EMAIL_RE.test(text)) flags.push("email");
-  EMAIL_RE.lastIndex = 0;
+function runRegexScan(text: string, piiRisks: PiiRisk[]): FlagCategory[] {
+  const flags = new Set<FlagCategory>();
 
-  // Strip emails before URL scan so user@gmail.com doesn't double-fire as a URL
-  const textWithoutEmails = text.replace(EMAIL_RE, " ");
-  EMAIL_RE.lastIndex = 0;
+  // Strip every match the PII scanner already found so they don't double-fire
+  // through URL_RE (e.g. "user@gmail.com" containing "gmail.com").
+  let textForUrlScan = text;
+  for (const risk of piiRisks) {
+    flags.add(PII_CATEGORY_TO_FLAG[risk.category]);
+    textForUrlScan = textForUrlScan.split(risk.match).join(" ".repeat(risk.match.length));
+  }
 
-  if (URL_RE.test(textWithoutEmails)) flags.push("external_link");
+  if (URL_RE.test(textForUrlScan)) flags.add("external_link");
   URL_RE.lastIndex = 0;
 
-  if (PHONE_RE.test(text)) flags.push("phone_number");
-  PHONE_RE.lastIndex = 0;
-
-  if (ADDRESS_RE.test(text)) flags.push("address");
+  if (ADDRESS_RE.test(text)) flags.add("address");
   ADDRESS_RE.lastIndex = 0;
 
-  return flags;
+  return [...flags];
 }
 
 // ─── AI bullying / inappropriate check ───────────────────────────────────────
@@ -237,7 +239,8 @@ export async function processMessage(text: string): Promise<ProcessMessageResult
   const language = detectLanguage(text);
 
   // ── Step 2: PII & safety regex scan + grooming scan ───────────────────────
-  const regexFlags = runRegexScan(text);
+  const piiRisks = scanPii(text);
+  const regexFlags = runRegexScan(text, piiRisks);
   const groomingScan = scanForGrooming(text);
 
   // ── Step 3: AI moderation (category + sentiment + tone analysis) ──────────
@@ -292,7 +295,8 @@ export async function processMessage(text: string): Promise<ProcessMessageResult
       dedupedFlags.includes("phone_number") ||
       dedupedFlags.includes("email") ||
       dedupedFlags.includes("address") ||
-      dedupedFlags.includes("external_link");
+      dedupedFlags.includes("external_link") ||
+      dedupedFlags.includes("platform_mention");
 
     const hasToneIssue =
       dedupedFlags.includes("bullying") || dedupedFlags.includes("inappropriate");
