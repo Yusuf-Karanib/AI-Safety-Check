@@ -1,4 +1,5 @@
 import { anthropic } from "@workspace/integrations-anthropic-ai";
+import { RELATIONSHIP_ANALYST_SYSTEM } from "./system-prompts";
 
 // Pure trend analyser. Caller supplies the recent messages (typically the last 10
 // from the Supabase / Postgres conversation table) and receives a one-line
@@ -61,27 +62,20 @@ export async function vibeCheck(
   const response = await anthropic.messages.create({
     model: "claude-haiku-4-5",
     max_tokens: 8192,
+    system: RELATIONSHIP_ANALYST_SYSTEM,
     messages: [
       {
         role: "user",
-        content: `You are a child-relationship analyst writing a brief Relationship Health update for a parent.
+        content: `Trend mode. Below are the ${window.length} most recent messages between two children, numbered in chronological order (1 = oldest, ${window.length} = newest).
 
-Below are the ${window.length} most recent messages between two children, numbered in chronological order (1 = oldest, ${window.length} = newest).
-
-Compare the EARLIER half (messages 1–${midpoint}) to the LATER half (messages ${midpoint + 1}–${window.length}). Read the emotional arc — is the relationship warming up, cooling down, or steady?
+Compare the EARLIER half (messages 1–${midpoint}) to the LATER half (messages ${midpoint + 1}–${window.length}). Is the relationship warming up, cooling down, or steady?
 
 Choose exactly ONE trend label:
 - "Improving" — later messages are noticeably warmer, kinder, more playful, or more reconciliatory than the earlier ones.
 - "Declining" — later messages are noticeably colder, more hostile, more sarcastic, more distant, or contain new bullying / exclusion that wasn't there earlier.
-- "Stable" — the emotional tone is roughly the same across both halves (whether that's consistently positive, consistently neutral, or consistently tense).
+- "Stable"    — the emotional tone is roughly the same across both halves.
 
-Then write ONE short, plain-language summary (1–2 sentences) for the parent.
-- DO NOT quote any actual message.
-- DO NOT name specific people, places, schools, games, or apps from the chat.
-- Stay at the level of dynamic and arc only.
-- Match this style: "The conversation started friendly but has cooled noticeably; the trend is Declining."
-
-Return ONLY a raw JSON object — no markdown, no code fences, no extra text.
+Match this summary style: "The conversation started friendly but has cooled noticeably; the trend is Declining."
 
 Format:
 {

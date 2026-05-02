@@ -1,4 +1,5 @@
 import { anthropic } from "@workspace/integrations-anthropic-ai";
+import { RELATIONSHIP_ANALYST_SYSTEM } from "./system-prompts";
 
 export type SentimentLabel = "Healthy" | "Tense" | "Toxic" | "Insufficient_Data";
 
@@ -46,25 +47,18 @@ export async function aggregateSentiment(
   const response = await anthropic.messages.create({
     model: "claude-haiku-4-5",
     max_tokens: 8192,
+    system: RELATIONSHIP_ANALYST_SYSTEM,
     messages: [
       {
         role: "user",
-        content: `You are a child-relationship analyst writing a one-line update for a parent. The parent will see only your label and your short explanation.
-
-You will be shown up to 20 recent messages between two children. Read the OVERALL emotional tone — not individual lines.
+        content: `Snapshot mode. Read the transcript below (up to 20 recent messages between two children) and classify the OVERALL emotional tone.
 
 Choose exactly one label:
 - "Healthy" — kind, supportive, playful, mutually positive overall.
-- "Tense" — friction, arguments, frustration, sarcasm, or competitive edge — but not cruel or dangerous. Kids can be Tense and still be okay.
-- "Toxic" — sustained meanness, name-calling, threats, exclusion, manipulation, or dynamics that are hurting one child.
+- "Tense"   — friction, arguments, frustration, sarcasm, or competitive edge — but not cruel or dangerous. Kids can be Tense and still be okay.
+- "Toxic"   — sustained meanness, name-calling, threats, exclusion, manipulation, or dynamics that are hurting one child.
 
-Then write ONE short, plain-language explanation (1–2 sentences max) for the parent.
-- DO NOT quote any actual message.
-- DO NOT name specific people, places, schools, or apps from the chat.
-- Stay at the level of dynamic and tone.
-- Match this style exactly: "The kids are arguing about a game; it is Tense but not Toxic."
-
-Return ONLY a raw JSON object — no markdown, no code fences, no extra text.
+Match this explanation style exactly: "The kids are arguing about a game; it is Tense but not Toxic."
 
 Format:
 {

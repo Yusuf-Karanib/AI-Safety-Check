@@ -2,6 +2,7 @@ import { Router } from "express";
 import { desc, eq } from "drizzle-orm";
 import { db, childMessagesTable } from "@workspace/db";
 import { anthropic } from "@workspace/integrations-anthropic-ai";
+import { RELATIONSHIP_ANALYST_SYSTEM } from "../lib/system-prompts";
 
 const router = Router();
 
@@ -59,25 +60,22 @@ router.get(
     const response = await anthropic.messages.create({
       model: "claude-haiku-4-5",
       max_tokens: 8192,
+      system: RELATIONSHIP_ANALYST_SYSTEM,
       messages: [
         {
           role: "user",
-          content: `You are a child-relationship analyst writing a brief Relationship Health Summary for a parent.
-
-You will be shown a transcript of up to 50 recent messages between two children. Your job is to read the overall sentiment, dynamics, and tone — NOT to repeat or quote any of the actual messages.
-
-Classify the overall tone as one of:
-- "supportive" — kind, encouraging, mutually positive
-- "competitive" — friendly rivalry, comparing achievements, mostly healthy but edged
+          content: `Snapshot mode (long window). Below is a transcript of up to 50 recent messages between two children. Classify the overall tone as one of:
+- "supportive"             — kind, encouraging, mutually positive
+- "competitive"            — friendly rivalry, comparing achievements, mostly healthy but edged
 - "drifting_into_conflict" — passive aggression, mounting tension, signs of bullying or one-sided dynamics
-- "neutral" — casual, mundane, no strong sentiment either way
+- "neutral"                — casual, mundane, no strong sentiment either way
 
-Return ONLY a raw JSON object — no markdown, no code fences, no extra text.
+Then write EXACTLY two sentences for the parent describing the dynamic and tone.
 
 Format:
 {
   "tone": "<one of the four values above>",
-  "summary": "<EXACTLY two sentences for a parent. Describe the relationship dynamic and tone. NEVER quote or paraphrase any actual message content. NEVER mention specific topics, names, places, or events from the transcript. Stay at the level of sentiment only.>"
+  "summary": "<two sentences>"
 }
 
 Transcript:
