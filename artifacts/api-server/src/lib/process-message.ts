@@ -269,6 +269,12 @@ export async function processMessage(
   // ── Step 4: Initial status derivation ─────────────────────────────────────
   let aiCategory: SafetyStatus = aiResult.category;
   let status = deriveStatus(aiCategory, dedupedFlags);
+  // Sentiment used by everything downstream (karma, alerts, response). Starts
+  // as the standalone message's sentiment but gets upgraded to the combined
+  // text's sentiment when fragmented-bullying escalation fires — otherwise
+  // "loser" alone (Neutral) would mask the real Hostile tone of the full
+  // sentence "you are such a loser".
+  let effectiveSentiment: Sentiment = aiResult.sentiment;
 
   // ── Step 4a: Fragmented-bullying check ────────────────────────────────────
   // Re-moderates [recent fragments + current] as one string when the current
@@ -306,6 +312,7 @@ export async function processMessage(
       if (!dedupedFlags.includes("bullying")) dedupedFlags.push("bullying");
       aiCategory = fragmented.combined_category;
       status = deriveStatus(aiCategory, dedupedFlags);
+      effectiveSentiment = fragmented.combined_sentiment;
       logger.warn(
         {
           senderId,
@@ -328,7 +335,7 @@ export async function processMessage(
   // a karma-bypass.
   let karma: KarmaUpdateResult | undefined;
   if (senderId) {
-    karma = await applyKarma(senderId, status, aiResult.sentiment);
+    karma = await applyKarma(senderId, status, effectiveSentiment);
     if (karma.level_up) {
       logger.info(
         { senderId, new_level: karma.new_level, new_score: karma.new_score },
@@ -350,7 +357,7 @@ export async function processMessage(
       language,
       status,
       flags: dedupedFlags,
-      sentiment: aiResult.sentiment,
+      sentiment: effectiveSentiment,
       groomingPatterns: groomingScan.high_priority_alert
         ? groomingScan.patterns_matched
         : undefined,
@@ -373,7 +380,7 @@ export async function processMessage(
     original_text: text,
     suggested_text,
     language,
-    sentiment: aiResult.sentiment,
+    sentiment: effectiveSentiment,
     flags: dedupedFlags,
     high_priority_alert: groomingScan.high_priority_alert,
   };
