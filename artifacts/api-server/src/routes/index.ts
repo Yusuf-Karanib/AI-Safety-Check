@@ -6,6 +6,7 @@ import relationshipSummaryRouter from "./relationship-summary";
 import processMessageRouter from "./process-message";
 import sentimentRouter from "./sentiment";
 import coachRouter from "./coach";
+import vibeCheckRouter from "./vibe-check";
 
 const router: IRouter = Router();
 
@@ -16,5 +17,6 @@ router.use(relationshipSummaryRouter);
 router.use(processMessageRouter);
 router.use(sentimentRouter);
 router.use(coachRouter);
+router.use(vibeCheckRouter);
 
 export default router;
