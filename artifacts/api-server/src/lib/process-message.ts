@@ -4,6 +4,7 @@ import { scanPii, type PiiRisk } from "./safety-filters";
 import { translateForParent, type TranslationResult } from "./translation-service";
 import { generateAlternatives, type PoliteAlternative } from "./social-coach";
 import { MODERATOR_SYSTEM } from "./system-prompts";
+import { applyKarma, type KarmaUpdateResult } from "./karma-engine";
 import { logger } from "./logger";
 
 export type DetectedLanguage = "en" | "ar";
@@ -52,6 +53,7 @@ export interface ProcessMessageResult {
   parent_alert?: ParentAlert;
   alternatives?: PoliteAlternative[];
   coaching_tip?: string;
+  karma?: KarmaUpdateResult;
 }
 
 // ─── Language detection ──────────────────────────────────────────────────────
@@ -234,7 +236,10 @@ function deriveStatus(
 
 // ─── Master orchestrator ─────────────────────────────────────────────────────
 
-export async function processMessage(text: string): Promise<ProcessMessageResult> {
+export async function processMessage(
+  text: string,
+  senderId?: string,
+): Promise<ProcessMessageResult> {
   // ── Step 1: Language detection ────────────────────────────────────────────
   const language = detectLanguage(text);
 
@@ -257,6 +262,23 @@ export async function processMessage(text: string): Promise<ProcessMessageResult
   const isFlagged = status !== "Safe";
 
   const suggested_text = isFlagged ? aiResult.polite_alternative : null;
+
+  // ── Step 4a: Karma update ─────────────────────────────────────────────────
+  // Fired BEFORE the secondary AI calls (translate / coach) so that an Unsafe
+  // message still penalises the child even if translation or coaching fails.
+  // We have everything the engine needs (status + sentiment) at this point;
+  // waiting until after every other call would let secondary failures become
+  // a karma-bypass.
+  let karma: KarmaUpdateResult | undefined;
+  if (senderId) {
+    karma = await applyKarma(senderId, status, aiResult.sentiment);
+    if (karma.level_up) {
+      logger.info(
+        { senderId, new_level: karma.new_level, new_score: karma.new_score },
+        "kindness_level_up",
+      );
+    }
+  }
 
   if (groomingScan.high_priority_alert) {
     logger.warn(
@@ -324,6 +346,8 @@ export async function processMessage(text: string): Promise<ProcessMessageResult
       result.coaching_tip = coaching.coaching_tip;
     }
   }
+
+  if (karma) result.karma = karma;
 
   return result;
 }
