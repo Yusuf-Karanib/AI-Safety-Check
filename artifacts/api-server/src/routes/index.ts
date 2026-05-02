@@ -7,6 +7,7 @@ import processMessageRouter from "./process-message";
 import sentimentRouter from "./sentiment";
 import coachRouter from "./coach";
 import vibeCheckRouter from "./vibe-check";
+import usageLimitsRouter from "./usage-limits";
 
 const router: IRouter = Router();
 
@@ -18,5 +19,6 @@ router.use(processMessageRouter);
 router.use(sentimentRouter);
 router.use(coachRouter);
 router.use(vibeCheckRouter);
+router.use(usageLimitsRouter);
 
 export default router;
