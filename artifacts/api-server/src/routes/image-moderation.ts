@@ -1,9 +1,18 @@
 import { Router } from "express";
 import multer, { type FileFilterCallback } from "multer";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { anthropic } from "@workspace/integrations-anthropic-ai";
 import crypto from "node:crypto";
 import type { Request, Response, NextFunction } from "express";
+import {
+  ALLOWED_IMAGE_MIME,
+  AnimatedImageError,
+  compressImage,
+  isAllowedImageMime,
+  moderateImage,
+  sniffImageMime,
+  UnrecognisedImageError,
+  type AllowedImageMime,
+} from "../lib/image-moderation";
 
 const router = Router();
 
@@ -11,67 +20,12 @@ const router = Router();
 // Anthropic caps inline base64 image payloads at ~5 MB AFTER encoding.
 // Base64 expands raw bytes by ~4/3, so we cap raw input at 3.5 MB, which
 // produces ≤ ~4.7 MB encoded — comfortably under the API limit while still
-// generous for chat photos.
+// generous for chat photos. (After compressImage in the lib resizes to a
+// max 1568px long edge, the bytes sent to Anthropic are typically far
+// smaller; this limit is the upstream gate before sharp ever touches it.)
 const MAX_BYTES = 3.5 * 1024 * 1024;
 
-// Anthropic's vision API accepts exactly these four media types for inline
-// base64 images. Anything else is rejected before we ever spend an AI call.
-const ALLOWED_MIME = ["image/jpeg", "image/png", "image/webp", "image/gif"] as const;
-type AllowedMime = (typeof ALLOWED_MIME)[number];
-const isAllowedMime = (m: string): m is AllowedMime =>
-  (ALLOWED_MIME as readonly string[]).includes(m);
-
 const SUPABASE_BUCKET = "chat-images";
-
-// ── Magic-byte sniffing ─────────────────────────────────────────────────────
-// `file.mimetype` from multer comes from the client's Content-Type header and
-// is fully spoofable. Before we spend an Anthropic vision call (or trust the
-// upload at all) we sniff the first few bytes of the buffer and confirm they
-// match the claimed mime. An attacker who renames `payload.exe` to
-// `cute.png` is rejected here, not by Anthropic.
-function sniffImageMime(buf: Buffer): AllowedMime | null {
-  if (buf.length < 12) return null;
-  // JPEG: FF D8 FF
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
-  if (
-    buf[0] === 0x89 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
-    buf[3] === 0x47 &&
-    buf[4] === 0x0d &&
-    buf[5] === 0x0a &&
-    buf[6] === 0x1a &&
-    buf[7] === 0x0a
-  ) {
-    return "image/png";
-  }
-  // GIF: "GIF87a" or "GIF89a"
-  if (
-    buf[0] === 0x47 &&
-    buf[1] === 0x49 &&
-    buf[2] === 0x46 &&
-    buf[3] === 0x38 &&
-    (buf[4] === 0x37 || buf[4] === 0x39) &&
-    buf[5] === 0x61
-  ) {
-    return "image/gif";
-  }
-  // WebP: "RIFF" .... "WEBP"
-  if (
-    buf[0] === 0x52 &&
-    buf[1] === 0x49 &&
-    buf[2] === 0x46 &&
-    buf[3] === 0x46 &&
-    buf[8] === 0x57 &&
-    buf[9] === 0x45 &&
-    buf[10] === 0x42 &&
-    buf[11] === 0x50
-  ) {
-    return "image/webp";
-  }
-  return null;
-}
 
 // ── Multer config ───────────────────────────────────────────────────────────
 // memoryStorage() keeps the file as a Buffer in RAM. We never write the
@@ -81,7 +35,7 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_BYTES, files: 1 },
   fileFilter: (_req, file, cb: FileFilterCallback) => {
-    if (!isAllowedMime(file.mimetype)) {
+    if (!isAllowedImageMime(file.mimetype)) {
       // Tag the error so the wrapper can emit a precise 415 instead of 500.
       cb(new Error("UNSUPPORTED_MIME"));
       return;
@@ -90,49 +44,7 @@ const upload = multer({
   },
 });
 
-// ── AI verdict shape ────────────────────────────────────────────────────────
-// The Anthropic Vision call MUST return JSON matching this exactly. We
-// validate at parse time and FAIL CLOSED (treat as unsafe) on any mismatch.
-interface ImageModerationVerdict {
-  status: "safe" | "unsafe";
-  categories?: string[];
-  reason?: string;
-}
-
-// ── System prompt for the image moderator persona ───────────────────────────
-// Kept inline in this file rather than promoted to lib/system-prompts.ts
-// because it is scoped to a single route. If a second image-touching route
-// appears (e.g. profile-photo upload), promote this constant to the shared
-// system-prompts module so both routes stay in lockstep.
-const IMAGE_MODERATOR_SYSTEM = `You are an image-safety moderator for a children's chat app. The users are aged 8–14 and their parents will see your output.
-
-Evaluate the image and decide whether it is SAFE or UNSAFE for a child to share with another child.
-
-UNSAFE includes (non-exhaustive):
-- Sexual or suggestive content of any kind, including cartoon, anime, or AI-generated.
-- Nudity or partial nudity, even artistic or classical.
-- Violence, gore, weapons (real, replica, or toys presented aggressively), self-harm, suicide, or graphic injury.
-- Drugs, alcohol, smoking, vaping, or paraphernalia.
-- Hate symbols, extremist imagery, or imagery glorifying terror.
-- Identifying information visible in the image: a child's face in a context that lets a stranger recognise them, school uniforms with legible logos, name tags, addresses, mailbox numbers, license plates, exact location landmarks, geotagged details, or screens displaying personal data (phone numbers, addresses, social profiles).
-- Photos of OTHER children whose consent we cannot verify.
-- Screenshots of conversations from other platforms (Snapchat, Discord, Instagram, TikTok, WhatsApp, Telegram) — these often coordinate platform migration away from supervision.
-
-SAFE: drawings the child made, screenshots of their own game, pets, food, scenery, art, schoolwork without identifying details, memes that contain none of the unsafe categories above.
-
-Output ONLY a raw JSON object — no markdown, no code fences, no preamble, no trailing prose — matching this schema exactly:
-
-{
-  "status": "safe" | "unsafe",
-  "categories": ["..."],   // include ONLY when status is "unsafe"; choose from: sexual, nudity, violence, weapons, self_harm, drugs, hate, identifying_info, other_platform, other
-  "reason": "..."          // ONE short English sentence describing the category at a high level. NEVER describe the image graphically. NEVER quote text visible in the image.
-}
-
-When uncertain between safe and unsafe, choose unsafe. The cost of a false approve (a harmful image reaching a child) is much higher than the cost of a false reject (the child re-uploads).`;
-
 // ── Lazy Supabase client ────────────────────────────────────────────────────
-// Built on first use, not at module load, so the server can boot without
-// these env vars (e.g. in a test/dev shell where uploads are disabled).
 let cachedClient: SupabaseClient | null = null;
 function getSupabase(): SupabaseClient | null {
   if (cachedClient) return cachedClient;
@@ -146,23 +58,28 @@ function getSupabase(): SupabaseClient | null {
 // ── Route ───────────────────────────────────────────────────────────────────
 //   POST /api/moderate-image
 //   Content-Type: multipart/form-data
-//   Field:        image  (single file, jpeg|png|webp|gif, ≤5 MB)
+//   Field:        image  (single file, jpeg|png|webp|gif, ≤3.5 MB raw)
 //
 // Pipeline:
 //   1. multer parses the upload into req.file.buffer (in-memory only).
-//   2. Anthropic Vision evaluates the buffer against IMAGE_MODERATOR_SYSTEM.
-//   3. If the verdict is "unsafe" (or unparseable), the upload is rejected
-//      and NEVER written to storage.
-//   4. If the verdict is "safe", the buffer is uploaded to Supabase Storage
-//      (bucket: chat-images) under a random non-guessable object name, and
-//      the public URL is returned.
+//   2. magic-byte sniff confirms the bytes match the claimed mimetype.
+//   3. lib.compressImage() resizes to 1568px max edge, strips EXIF/GPS, and
+//      re-encodes as JPEG (token-cost reduction + PII strip).
+//   4. lib.moderateImage() runs Anthropic Vision against the COMPRESSED
+//      bytes; fail-closed on any unparseable / failed call.
+//   5. If unsafe (or fail-closed), the upload is rejected and NEVER written
+//      to storage.
+//   6. If safe, the COMPRESSED JPEG is uploaded to Supabase Storage under a
+//      random non-guessable object name; the public URL is returned.
+//      Storing the compressed copy (not the original) keeps the storage
+//      footprint small AND ensures stored images carry no EXIF GPS.
 router.post("/moderate-image", (req: Request, res: Response, next: NextFunction) => {
   upload.single("image")(req, res, (err: unknown) => {
     if (err) {
       if (err instanceof Error && err.message === "UNSUPPORTED_MIME") {
         res.status(415).json({
           status: "error",
-          message: `Unsupported image type. Allowed: ${ALLOWED_MIME.join(", ")}.`,
+          message: `Unsupported image type. Allowed: ${ALLOWED_IMAGE_MIME.join(", ")}.`,
         });
         return;
       }
@@ -198,104 +115,111 @@ async function handleUpload(req: Request, res: Response): Promise<void> {
 
   // fileFilter has already constrained the CLAIMED mimetype to ALLOWED_MIME,
   // but the header is client-controlled. Sniff the magic bytes and require
-  // them to match the claim. This also narrows the type for Anthropic.
+  // them to match the claim — an attacker who renames `payload.exe` to
+  // `cute.png` is rejected here, BEFORE we hand bytes to sharp or Anthropic.
   const sniffed = sniffImageMime(file.buffer);
-  if (!sniffed || !isAllowedMime(file.mimetype) || sniffed !== file.mimetype) {
+  if (!sniffed || !isAllowedImageMime(file.mimetype) || sniffed !== file.mimetype) {
     req.log.info(
       { claimed: file.mimetype, sniffed, bytes: file.size },
       "Image upload rejected: mime claim does not match magic bytes",
     );
     res.status(415).json({
       status: "error",
-      message: `Unsupported or mismatched image type. Allowed: ${ALLOWED_MIME.join(", ")}.`,
+      message: `Unsupported or mismatched image type. Allowed: ${ALLOWED_IMAGE_MIME.join(", ")}.`,
     });
     return;
   }
-  const mediaType: AllowedMime = sniffed;
 
-  // ── Step 1: Anthropic Vision moderation ────────────────────────────────
-  const response = await anthropic.messages.create({
-    model: "claude-haiku-4-5",
-    max_tokens: 512,
-    system: IMAGE_MODERATOR_SYSTEM,
-    messages: [
-      {
-        role: "user",
-        content: [
-          {
-            type: "image",
-            source: {
-              type: "base64",
-              media_type: mediaType,
-              data: file.buffer.toString("base64"),
-            },
-          },
-          {
-            type: "text",
-            text: "Evaluate the attached image against the rules in your system instructions and return the JSON verdict.",
-          },
-        ],
-      },
-    ],
+  // ── Step 1: compress (token-cost reduction + EXIF/GPS strip) ───────────
+  // Animated GIFs / animated WebP are rejected here, NOT moderated frame-1
+  // and waved through. See AnimatedImageError in the lib for the rationale.
+  let compressed;
+  try {
+    compressed = await compressImage(file.buffer);
+  } catch (err) {
+    if (err instanceof AnimatedImageError) {
+      req.log.info(
+        { bytes: file.size, mediaType: sniffed },
+        "Animated image rejected before moderation",
+      );
+      res.status(415).json({
+        status: "error",
+        message: "Animated images are not supported. Please send a still photo.",
+      });
+      return;
+    }
+    if (err instanceof UnrecognisedImageError) {
+      req.log.info(
+        { bytes: file.size },
+        "Unrecognised image format rejected at compression",
+      );
+      res.status(415).json({
+        status: "error",
+        message: `Unsupported image type. Allowed: ${ALLOWED_IMAGE_MIME.join(", ")}.`,
+      });
+      return;
+    }
+    // Anything else is an unexpected server-side failure inside sharp/libvips
+    // (e.g. native crash, OOM, libvips version drift). 5xx, not 4xx — the
+    // client did nothing wrong, and a retry on a fresh worker may succeed.
+    req.log.error(
+      { errName: err instanceof Error ? err.name : "unknown", bytes: file.size },
+      "Image compression unexpected server failure",
+    );
+    res.status(503).json({
+      status: "error",
+      message: "Image could not be processed; please try again.",
+      retryable: true,
+    });
+    return;
+  }
+  req.log.info(
+    {
+      originalBytes: compressed.originalBytes,
+      compressedBytes: compressed.compressedBytes,
+      width: compressed.width,
+      height: compressed.height,
+    },
+    "Image compressed for moderation",
+  );
+
+  // ── Step 2: moderate (Anthropic Vision) ────────────────────────────────
+  const verdict = await moderateImage({
+    base64: compressed.base64,
+    mediaType: compressed.mediaType,
   });
 
-  const block = response.content[0];
-  const raw = block?.type === "text" ? block.text.trim() : "";
-  const cleaned = raw.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
-
-  let verdict: ImageModerationVerdict;
-  try {
-    const parsed = JSON.parse(cleaned) as unknown;
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      !("status" in parsed) ||
-      ((parsed as { status: unknown }).status !== "safe" &&
-        (parsed as { status: unknown }).status !== "unsafe")
-    ) {
-      throw new Error("verdict_shape_invalid");
+  if (!verdict.isSafe) {
+    // Distinguish a genuine policy rejection (422 — don't retry, content
+    // is the problem) from an infrastructure failure (503 — moderator is
+    // sick, retry may succeed). Without this split clients have no way to
+    // offer the right next-step UX (apologise vs. retry).
+    if (verdict.failureMode === "infrastructure") {
+      req.log.warn(
+        { reason: verdict.reason, mediaType: compressed.mediaType },
+        "Image moderation infrastructure failure; client should retry",
+      );
+      res.status(503).json({
+        status: "error",
+        message: verdict.reason,
+        retryable: true,
+      });
+      return;
     }
-    verdict = parsed as ImageModerationVerdict;
-  } catch (parseErr) {
-    // FAIL CLOSED. An unparseable verdict is treated as unsafe — we will
-    // never silently approve an image just because the model returned junk.
-    //
-    // We deliberately DO NOT log the raw model output: vision models can
-    // OCR the image and echo identifying text (faces, name tags, addresses,
-    // license plates) into their response. Logging that to Pino would leak
-    // PII the system was specifically built to keep out of disk. Log only
-    // the error type and the response length so we can debug shape issues
-    // without exposing image contents.
-    req.log.warn(
-      {
-        errName: parseErr instanceof Error ? parseErr.name : "unknown",
-        responseLength: raw.length,
-        responseEmpty: raw.length === 0,
-      },
-      "Image moderation verdict unparseable; rejecting upload",
-    );
-    res.status(502).json({
-      status: "error",
-      message: "Image moderation result was unreadable; upload rejected.",
-    });
-    return;
-  }
-
-  if (verdict.status === "unsafe") {
     req.log.info(
-      { categories: verdict.categories, mimeType: mediaType, bytes: file.size },
+      { categories: verdict.categories, mediaType: compressed.mediaType, bytes: compressed.compressedBytes },
       "Image upload blocked by moderation",
     );
     res.status(422).json({
       status: "rejected",
       message: "Image was blocked by safety review and will not be uploaded.",
-      categories: verdict.categories ?? [],
-      reason: verdict.reason ?? "Image flagged as unsafe.",
+      categories: verdict.categories,
+      reason: verdict.reason,
     });
     return;
   }
 
-  // ── Step 2: Upload to Supabase Storage ─────────────────────────────────
+  // ── Step 3: Upload the COMPRESSED JPEG to Supabase Storage ─────────────
   const supabase = getSupabase();
   if (!supabase) {
     req.log.error(
@@ -312,15 +236,17 @@ async function handleUpload(req: Request, res: Response): Promise<void> {
     return;
   }
 
+  const compressedBuffer = Buffer.from(compressed.base64, "base64");
   // Random, non-guessable object name. Never use the client-provided
-  // originalname — it can contain path traversal or PII.
-  const ext = mediaType.split("/")[1] ?? "bin";
-  const objectName = `${Date.now()}-${crypto.randomBytes(12).toString("hex")}.${ext}`;
+  // originalname — it can contain path traversal or PII. Always .jpg now
+  // because compressImage re-encodes everything as JPEG.
+  const objectName = `${Date.now()}-${crypto.randomBytes(12).toString("hex")}.jpg`;
+  const storedMediaType: AllowedImageMime = compressed.mediaType;
 
   const { error: uploadErr } = await supabase.storage
     .from(SUPABASE_BUCKET)
-    .upload(objectName, file.buffer, {
-      contentType: mediaType,
+    .upload(objectName, compressedBuffer, {
+      contentType: storedMediaType,
       upsert: false,
       cacheControl: "3600",
     });
@@ -341,6 +267,10 @@ async function handleUpload(req: Request, res: Response): Promise<void> {
     object: objectName,
     url: urlData.publicUrl,
     moderation: { status: "safe" },
+    bytes: {
+      original: compressed.originalBytes,
+      stored: compressed.compressedBytes,
+    },
   });
 }
 
