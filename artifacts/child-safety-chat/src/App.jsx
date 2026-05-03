@@ -10,6 +10,7 @@ import {
 
 import ParentDashboard from "./components/ParentDashboard.jsx";
 import ChildChat from "./components/ChildChat.jsx";
+import LandingPage from "./components/LandingPage.jsx";
 
 // ─── App ───────────────────────────────────────────────────────────────────
 // Wires three concerns together:
@@ -175,7 +176,10 @@ export default function App() {
 
 function HomeRedirect() {
   const { user } = useAuth();
-  if (!user) return <Navigate to="/login" replace />;
+  // Public visitors see the marketing landing page. Signed-in users skip
+  // past it and get bounced to their role's home so they don't have to
+  // click through a marketing page every refresh.
+  if (!user) return <LandingPage />;
   return <Navigate to={user.role === "parent" ? "/parent" : "/child"} replace />;
 }
 
