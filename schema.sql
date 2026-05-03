@@ -162,15 +162,51 @@ create constraint trigger connections_validate_child_roles_trg
 --  messages
 -- ============================================================================
 create table public.messages (
-  id           uuid        primary key default gen_random_uuid(),
-  sender_id    uuid        not null references public.users(id) on delete cascade,
-  receiver_id  uuid        not null references public.users(id) on delete cascade,
-  content      text        not null check (length(content) between 1 and 4000),
-  status       text        not null
-                           check (status in ('approved', 'blocked', 'flagged')),
-  created_at   timestamptz not null default now(),
+  id              uuid        primary key default gen_random_uuid(),
+  sender_id       uuid        not null references public.users(id) on delete cascade,
+  receiver_id     uuid        not null references public.users(id) on delete cascade,
+  content         text        not null check (length(content) between 1 and 4000),
+  -- Lifecycle:
+  --   approved          → AI moderation cleared the message; visible to peer.
+  --   blocked           → AI moderation rejected the message; sender-only.
+  --   flagged           → AI moderation surfaced concerns; parent-visible.
+  --   Reported_By_User  → A human (the receiver, or that child's parent)
+  --                       manually reported this message AFTER it had been
+  --                       delivered. This bypasses the AI layer entirely
+  --                       and is the explicit "I disagree with the AI's
+  --                       earlier verdict, escalate this to my parent NOW"
+  --                       channel. Supabase Realtime subscribers on the
+  --                       messages table will receive the row update and
+  --                       surface an immediate alert in the parent
+  --                       dashboard.
+  status          text        not null
+                              check (status in ('approved', 'blocked', 'flagged', 'Reported_By_User')),
+  -- Free-form reason supplied by the reporter (≤500 chars). NULL until the
+  -- message transitions to 'Reported_By_User'.
+  report_reason   text                 check (report_reason is null or length(report_reason) between 1 and 500),
+  -- Wall-clock at which the report was filed. NULL until reported.
+  reported_at     timestamptz,
+  -- The user who filed the report (a child receiver or a parent). NULLable
+  -- for two reasons:
+  --   (1) Historical rows pre-dating the report-message route have no reporter.
+  --   (2) When a reporter is deleted (account closure), the FK's
+  --       `on delete set null` tombstones this column WITHOUT touching
+  --       report_reason/reported_at — so the audit trail survives the user
+  --       deletion (parents need to know "this row WAS reported on X date,
+  --       for Y reason" even after the reporting child's account is gone).
+  reporter_id     uuid                 references public.users(id) on delete set null,
+  created_at      timestamptz not null default now(),
 
-  constraint messages_distinct_parties check (sender_id <> receiver_id)
+  constraint messages_distinct_parties check (sender_id <> receiver_id),
+  -- A reported row MUST have report_reason AND reported_at populated;
+  -- reporter_id is the audit-tombstone column and is allowed to be NULL
+  -- AFTER the reporter is deleted, so it is NOT part of this constraint.
+  -- Non-reported rows must have all three audit fields NULL.
+  constraint messages_report_fields_consistent check (
+    (status = 'Reported_By_User' and report_reason is not null and reported_at is not null)
+    or
+    (status <> 'Reported_By_User' and report_reason is null and reported_at is null and reporter_id is null)
+  )
 );
 
 create index messages_sender_idx       on public.messages(sender_id, created_at desc);
