@@ -8,6 +8,7 @@ import sentimentRouter from "./sentiment";
 import coachRouter from "./coach";
 import vibeCheckRouter from "./vibe-check";
 import imageModerationRouter from "./image-moderation";
+import reportMessageRouter from "./report-message";
 import usageLimitsRouter from "./usage-limits";
 import karmaRouter from "./karma";
 import parentContactsRouter from "./parent-contacts";
@@ -26,6 +27,14 @@ router.use(usageLimitsRouter);
 router.use(karmaRouter);
 router.use(parentContactsRouter);
 router.use(alertsRouter);
+
+// Report-message is intentionally mounted ABOVE the account-status gate.
+// A frozen child must still be able to file a safety report on a message
+// they received — freezing them out of the report channel would silence
+// the very voices the freeze is meant to protect. We DO want rate-limiting
+// (to stop a malicious actor from spamming reports), so the limiter is
+// applied directly to this router rather than via the global gate below.
+router.use(createMessageRateLimiter(), reportMessageRouter);
 
 // ─── Gated routes (account status → rate limit → moderation) ────────────
 //
