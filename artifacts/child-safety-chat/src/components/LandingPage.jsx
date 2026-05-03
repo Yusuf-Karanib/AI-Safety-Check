@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import { useTranslation } from "react-i18next";
 
 // ─── LandingPage ───────────────────────────────────────────────────────────
 // Public marketing surface for Family Chat. Rendered by App.jsx at "/" when
@@ -16,6 +17,15 @@ import { Link } from "react-router-dom";
 // spec. Using Link (not <a href>) keeps client-side routing intact and
 // avoids a full page reload.
 //
+// i18n + RTL:
+//   - All copy is sourced from the `landing.*` keys defined in src/i18n.js.
+//     The Arabic dictionary is a real translation, not a transliteration.
+//   - Tailwind classes use direction-neutral utilities (mx-auto, inset-0,
+//     gap-*, px-*, py-*) and logical equivalents (ms-* for the trailing
+//     arrow) so the layout mirrors cleanly when LanguageSwitcher flips
+//     <html dir="rtl">. There are no ml-/mr-/text-left/text-right
+//     utilities anywhere in this file by design.
+//
 // Project policy reminder (replit.md): no payment/subscription/premium
 // copy anywhere on this page — no "Pro", no "Upgrade", no pricing CTAs.
 
@@ -32,6 +42,7 @@ export default function LandingPage() {
 // ─── Hero ──────────────────────────────────────────────────────────────────
 
 function Hero() {
+  const { t } = useTranslation();
   return (
     <section className="relative overflow-hidden">
       {/* Soft gradient backdrop. Pure CSS — no image asset required. */}
@@ -43,18 +54,28 @@ function Hero() {
         <div className="text-center">
           <span className="inline-flex items-center gap-2 rounded-full border border-indigo-200 bg-white/70 px-3 py-1 text-xs font-medium uppercase tracking-wide text-indigo-700 shadow-sm backdrop-blur">
             <span className="h-1.5 w-1.5 rounded-full bg-indigo-500" />
-            AI safety engine for kids' chats
+            {t("landing.badge")}
           </span>
 
+          {/*
+            The headline is composed from three keys so each language can
+            place the highlighted word in the natural spot:
+              en: "Conversations that keep kids [safe] — in any language."
+              ar: "محادثات تحافظ على سلامة الأطفال [آمنة] — بأي لغة."
+            Joining with explicit spaces keeps word breaks correct in both
+            scripts. The {" "} between the title and the highlight prevents
+            the highlight from touching the preceding word.
+          */}
           <h1 className="mt-6 text-4xl font-bold tracking-tight text-slate-900 sm:text-5xl lg:text-6xl">
-            Conversations that keep kids{" "}
-            <span className="text-indigo-600">safe</span> — in any language.
+            {t("landing.hero.title")}{" "}
+            <span className="text-indigo-600">
+              {t("landing.hero.titleHighlight")}
+            </span>{" "}
+            {t("landing.hero.titleSuffix")}
           </h1>
 
           <p className="mx-auto mt-6 max-w-2xl text-lg leading-relaxed text-slate-600 sm:text-xl">
-            Family Chat moderates every message in real time across English,
-            Arabic, and Arabizi. Bullying, grooming, and personal-info leaks
-            are flagged before they ever reach the other side.
+            {t("landing.hero.description")}
           </p>
 
           <div className="mt-10 flex flex-col items-center justify-center gap-3 sm:flex-row">
@@ -62,19 +83,25 @@ function Hero() {
               to="/login"
               className="inline-flex items-center justify-center rounded-xl bg-indigo-600 px-6 py-3 text-base font-semibold text-white shadow-sm transition hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-300 focus:ring-offset-2"
             >
-              Get Started
+              {t("landing.hero.ctaPrimary")}
+              {/*
+                ms-2 = margin-inline-start, so the arrow sits AFTER the
+                label in both LTR and RTL. The "→" glyph itself is not in
+                the Bidi_Mirrored class so it keeps pointing right even in
+                RTL — that's a known cosmetic and is out of scope here.
+              */}
               <span aria-hidden="true" className="ms-2">→</span>
             </Link>
             <a
               href="#how-it-works"
               className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-6 py-3 text-base font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-200"
             >
-              How it works
+              {t("landing.hero.ctaSecondary")}
             </a>
           </div>
 
           <p className="mt-6 text-xs text-slate-500">
-            No app to install. Works in any modern browser.
+            {t("landing.hero.footnote")}
           </p>
         </div>
       </div>
@@ -85,13 +112,17 @@ function Hero() {
 // ─── How It Works ──────────────────────────────────────────────────────────
 
 function HowItWorks() {
-  // Each card: { step, title, body, icon }. Icons are inline SVGs so we
-  // don't pull a new icon dependency for three glyphs.
+  const { t } = useTranslation();
+
+  // Each card pairs a static visual (the inline SVG, kept inline so we
+  // don't pull a new icon dependency for three glyphs) with a translation
+  // key prefix. Resolving title/body via t() at render time means the
+  // cards re-render automatically when the user flips languages — no
+  // local state, no force-update needed.
   const steps = [
     {
       step: "01",
-      title: "Bilingual moderation",
-      body: "Every message is scanned in English, Arabic, and Arabizi (Latin-script Arabic). Slang and code-switching are understood — not just keyword-matched.",
+      keyBase: "landing.howItWorks.steps.bilingual",
       icon: (
         <svg
           viewBox="0 0 24 24"
@@ -113,8 +144,7 @@ function HowItWorks() {
     },
     {
       step: "02",
-      title: "Instant parent alerts",
-      body: "When the AI flags something serious — grooming, threats, shared phone numbers or addresses — the parent dashboard lights up the same second, with an English translation attached.",
+      keyBase: "landing.howItWorks.steps.alerts",
       icon: (
         <svg
           viewBox="0 0 24 24"
@@ -133,8 +163,7 @@ function HowItWorks() {
     },
     {
       step: "03",
-      title: "Image scanning, too",
-      body: "Photos are run through a vision moderator before they ever land in the chat. Anything unsafe never reaches the other child — and a parent alert fires automatically.",
+      keyBase: "landing.howItWorks.steps.images",
       icon: (
         <svg
           viewBox="0 0 24 24"
@@ -162,16 +191,15 @@ function HowItWorks() {
       <div className="mx-auto max-w-5xl px-6 py-20 sm:py-24">
         <div className="text-center">
           <h2 className="text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl">
-            How it works
+            {t("landing.howItWorks.sectionTitle")}
           </h2>
           <p className="mx-auto mt-4 max-w-2xl text-base text-slate-600">
-            One pipeline, three layers of protection — running before any
-            message or image is delivered.
+            {t("landing.howItWorks.sectionSubtitle")}
           </p>
         </div>
 
         <ol className="mt-12 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-          {steps.map(({ step, title, body, icon }) => (
+          {steps.map(({ step, keyBase, icon }) => (
             <li
               key={step}
               className="relative rounded-2xl border border-slate-200 bg-slate-50 p-6 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md"
@@ -181,14 +209,14 @@ function HowItWorks() {
                   {icon}
                 </span>
                 <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
-                  Step {step}
+                  {t("landing.howItWorks.stepLabel")} {step}
                 </span>
               </div>
               <h3 className="mt-4 text-lg font-semibold text-slate-900">
-                {title}
+                {t(`${keyBase}.title`)}
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                {body}
+                {t(`${keyBase}.body`)}
               </p>
             </li>
           ))}
@@ -201,22 +229,22 @@ function HowItWorks() {
 // ─── Closing CTA ───────────────────────────────────────────────────────────
 
 function ClosingCTA() {
+  const { t } = useTranslation();
   return (
     <section className="border-t border-slate-200 bg-slate-100">
       <div className="mx-auto max-w-3xl px-6 py-16 text-center sm:py-20">
         <h2 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-          Ready to start a safer conversation?
+          {t("landing.closing.title")}
         </h2>
         <p className="mx-auto mt-3 max-w-xl text-base text-slate-600">
-          Sign in as a parent to review alerts, or as a child to start
-          chatting. No setup, no install.
+          {t("landing.closing.description")}
         </p>
         <div className="mt-8">
           <Link
             to="/login"
             className="inline-flex items-center justify-center rounded-xl bg-indigo-600 px-6 py-3 text-base font-semibold text-white shadow-sm transition hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-300 focus:ring-offset-2"
           >
-            Get Started
+            {t("landing.closing.cta")}
             <span aria-hidden="true" className="ms-2">→</span>
           </Link>
         </div>
