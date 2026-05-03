@@ -167,28 +167,29 @@ create table public.messages (
   receiver_id     uuid        not null references public.users(id) on delete cascade,
   content         text        not null check (length(content) between 1 and 4000),
   -- Lifecycle:
-  --   approved          → AI moderation cleared the message; visible to peer.
-  --   blocked           → AI moderation rejected the message; sender-only.
-  --   flagged           → AI moderation surfaced concerns; parent-visible.
-  --   Reported_By_User  → A human (the receiver, or that child's parent)
-  --                       manually reported this message AFTER it had been
-  --                       delivered. This bypasses the AI layer entirely
-  --                       and is the explicit "I disagree with the AI's
-  --                       earlier verdict, escalate this to my parent NOW"
-  --                       channel. Supabase Realtime subscribers on the
-  --                       messages table will receive the row update and
-  --                       surface an immediate alert in the parent
-  --                       dashboard.
+  --   approved        → AI moderation cleared the message; visible to peer.
+  --   blocked         → AI moderation rejected the message; sender-only.
+  --   flagged         → AI moderation surfaced concerns; parent-visible.
+  --   Under_Review    → A human (the receiver, or that child's parent)
+  --                     manually reported this message via POST /api/report.
+  --                     This bypasses the AI layer entirely and is the
+  --                     explicit "I disagree with the AI's earlier verdict,
+  --                     escalate this to my parent NOW" channel. The route
+  --                     also INSERTs a public.message_reports row carrying
+  --                     a frozen 5-message conversation snapshot, and emits
+  --                     a real-time `high_priority_alert` over Socket.io to
+  --                     the parent's dashboard so the parent sees the
+  --                     incident as it happens (not on next poll).
   status          text        not null
-                              check (status in ('approved', 'blocked', 'flagged', 'Reported_By_User')),
+                              check (status in ('approved', 'blocked', 'flagged', 'Under_Review')),
   -- Free-form reason supplied by the reporter (≤500 chars). NULL until the
-  -- message transitions to 'Reported_By_User'.
+  -- message transitions to 'Under_Review'.
   report_reason   text                 check (report_reason is null or length(report_reason) between 1 and 500),
   -- Wall-clock at which the report was filed. NULL until reported.
   reported_at     timestamptz,
   -- The user who filed the report (a child receiver or a parent). NULLable
   -- for two reasons:
-  --   (1) Historical rows pre-dating the report-message route have no reporter.
+  --   (1) Historical rows pre-dating the report route have no reporter.
   --   (2) When a reporter is deleted (account closure), the FK's
   --       `on delete set null` tombstones this column WITHOUT touching
   --       report_reason/reported_at — so the audit trail survives the user
@@ -203,11 +204,59 @@ create table public.messages (
   -- AFTER the reporter is deleted, so it is NOT part of this constraint.
   -- Non-reported rows must have all three audit fields NULL.
   constraint messages_report_fields_consistent check (
-    (status = 'Reported_By_User' and report_reason is not null and reported_at is not null)
+    (status = 'Under_Review' and report_reason is not null and reported_at is not null)
     or
-    (status <> 'Reported_By_User' and report_reason is null and reported_at is null and reporter_id is null)
+    (status <> 'Under_Review' and report_reason is null and reported_at is null and reporter_id is null)
   )
 );
+
+-- ============================================================================
+--  message_reports
+-- ============================================================================
+-- One row per child-flagged report. Created by POST /api/report alongside the
+-- messages.status flip to 'Under_Review'. Two reasons this is a separate
+-- table rather than more columns on `messages`:
+--   (a) The 5-message context snapshot is JSONB and must be FROZEN at the
+--       moment of the report. If we instead recomputed it from the live
+--       `messages` table at parent-read time, retention sweeps or a
+--       malicious sender deleting their own messages right after the report
+--       would erase the very evidence the parent needs to see.
+--   (b) The same message can in principle be reported and then escalated /
+--       dismissed / re-opened, which is naturally a 1:N relationship.
+-- ----------------------------------------------------------------------------
+create table public.message_reports (
+  id              uuid        primary key default gen_random_uuid(),
+  -- ON DELETE SET NULL so the report survives the message: retention sweeps
+  -- (or future "user deletes own message" features) must NOT erase the
+  -- audit trail. The frozen context_snapshot below preserves the content.
+  message_id      uuid                 references public.messages(id) on delete set null,
+  reporter_id     uuid                 references public.users(id)    on delete set null,
+  reason          text        not null check (length(reason) between 1 and 500),
+  -- Workflow state for the parent's review queue. New rows always start at
+  -- 'Under_Review'; the parent transitions them via a future review API.
+  review_status   text        not null default 'Under_Review'
+                              check (review_status in ('Under_Review', 'dismissed', 'confirmed', 'escalated')),
+  -- Frozen snapshot of up to 5 conversation messages leading up to the
+  -- report (chronological order, includes the reported message itself).
+  -- Each element: { id, sender_id, receiver_id, content, status, created_at }.
+  -- Deliberately denormalized — see (a) above.
+  context_snapshot jsonb       not null,
+  created_at      timestamptz not null default now(),
+  reviewed_at     timestamptz,
+  reviewer_id     uuid                 references public.users(id) on delete set null
+);
+
+create index message_reports_message_idx  on public.message_reports(message_id);
+create index message_reports_reporter_idx on public.message_reports(reporter_id, created_at desc);
+create index message_reports_status_idx   on public.message_reports(review_status, created_at desc);
+
+-- RLS is enabled but no anon SELECT policy is granted in this turn — reads
+-- happen over the Socket.io high-priority push (live, in-memory) rather
+-- than via supabase-js. A future turn that adds a "review queue" UI will
+-- need a policy of "parent can SELECT rows whose reporter_id is one of
+-- their children OR whose snapshotted receiver_id is one of their children".
+alter table public.message_reports enable row level security;
+alter table public.message_reports force  row level security;
 
 create index messages_sender_idx       on public.messages(sender_id, created_at desc);
 create index messages_receiver_idx     on public.messages(receiver_id, created_at desc);

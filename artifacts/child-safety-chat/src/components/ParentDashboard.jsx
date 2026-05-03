@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@supabase/supabase-js";
+import { io } from "socket.io-client";
+
+// Socket endpoint resolution mirrors ChildChat: VITE_SOCKET_URL when set,
+// otherwise same-origin "/" so the connection rides whatever proxy fronts
+// the app. Module-level so the identity is stable across re-renders and
+// the high-priority effect doesn't churn its connection.
+const DEFAULT_SOCKET_URL = (import.meta?.env?.VITE_SOCKET_URL) ?? "/";
 
 // ─── ParentDashboard ────────────────────────────────────────────────────────
 // Two-section dashboard for parent users:
@@ -139,6 +146,8 @@ export default function ParentDashboard({
           Review your child's connection requests and any messages our moderation system flagged.
         </p>
       </header>
+
+      <HighPriorityAlertsBanner parentId={parentId} />
 
       <PendingConnectionsSection
         supabase={supabase}
@@ -335,11 +344,17 @@ function AiAlertsSection({ supabase, mountedRef }) {
       english_translation, translation_en, translated_content, translation
     `;
 
+    // Under_Review is included alongside the AI-tier statuses so a parent
+    // who arrives at the dashboard AFTER the high_priority_alert socket
+    // push has fired (or after a push failure) still sees the human-flagged
+    // report row. Without this inclusion, a missed socket push on the
+    // /api/report path would leave the parent unable to see the incident
+    // by polling — the very gap the report system exists to close.
     const runQuery = (selectExpr) =>
       supabase
         .from("messages")
         .select(selectExpr)
-        .in("status", ["flagged", "blocked"])
+        .in("status", ["flagged", "blocked", "Under_Review"])
         .order("created_at", { ascending: false })
         .limit(100);
 
@@ -427,6 +442,8 @@ function AlertCard({ message }) {
   const statusTone =
     message.status === "blocked"
       ? "bg-rose-100 text-rose-800"
+      : message.status === "Under_Review"
+      ? "bg-fuchsia-100 text-fuchsia-800"
       : "bg-amber-100 text-amber-800";
 
   return (
@@ -479,6 +496,183 @@ function AlertCard({ message }) {
           <p className="whitespace-pre-wrap break-words text-sm text-slate-900">
             {original}
           </p>
+        </div>
+      )}
+    </li>
+  );
+}
+
+// ─── High-priority real-time alerts ─────────────────────────────────────────
+// Subscribes the parent's dashboard to the api-server's Socket.io stream and
+// surfaces incoming `high_priority_alert` events at the top of the page.
+//
+// Wiring contract with the backend (see api-server/src/routes/report.ts):
+//   - The parent socket joins room `parent:<parentId>` on connect.
+//   - The /api/report route emits `high_priority_alert` to that room with
+//     a JSON payload containing the offending message metadata, the
+//     reporter's reason, and a frozen 5-message conversation snapshot.
+//
+// Design decisions worth noting:
+//   - We do NOT collapse this into the existing `AiAlertsSection`. AI flags
+//     and human reports are different signals: a flag is "the model thinks
+//     this might be bad", a report is "a human has explicitly escalated".
+//     They warrant different visual urgency and different review flows.
+//   - Alerts accumulate in component state (newest first) and the parent
+//     dismisses them one-by-one. We deliberately do NOT auto-dismiss on a
+//     timer — child-safety alerts should persist until the parent has
+//     actually seen and acknowledged them.
+//   - The socket connection is independent of the supabase-realtime channels
+//     above. If the socket transport fails, the underlying messages.status
+//     flip will still surface in `AiAlertsSection` via supabase realtime;
+//     the parent loses the rich snapshot but not the alert itself.
+function HighPriorityAlertsBanner({ parentId, socketUrl = DEFAULT_SOCKET_URL }) {
+  const [alerts, setAlerts] = useState([]);
+
+  useEffect(() => {
+    if (!parentId) return undefined;
+
+    const socket = io(socketUrl, {
+      autoConnect: true,
+      transports: ["websocket", "polling"],
+    });
+
+    const room = `parent:${parentId}`;
+
+    // Re-join on every (re)connect so we recover from transport drops.
+    // join_room is idempotent server-side, so emitting on a fresh connect
+    // is safe even if the prior socket session was clean-disconnected.
+    const handleConnect = () => {
+      socket.emit("join_room", { room });
+    };
+
+    const handleAlert = (payload) => {
+      // Defensive shape check — server is trusted but the wire is not.
+      if (!payload || typeof payload !== "object") return;
+      const reportId = typeof payload.report_id === "string" ? payload.report_id : null;
+      // Dedupe by report_id so a server-side retry doesn't render twice.
+      setAlerts((prev) => {
+        if (reportId && prev.some((a) => a.report_id === reportId)) return prev;
+        return [{ ...payload, _receivedAt: Date.now() }, ...prev];
+      });
+    };
+
+    socket.on("connect", handleConnect);
+    socket.on("high_priority_alert", handleAlert);
+
+    return () => {
+      socket.off("connect", handleConnect);
+      socket.off("high_priority_alert", handleAlert);
+      socket.disconnect();
+    };
+  }, [parentId, socketUrl]);
+
+  const dismiss = useCallback((reportId, receivedAt) => {
+    setAlerts((prev) =>
+      prev.filter((a) => a.report_id !== reportId || a._receivedAt !== receivedAt),
+    );
+  }, []);
+
+  if (alerts.length === 0) return null;
+
+  return (
+    <section
+      role="alert"
+      aria-live="assertive"
+      className="rounded-2xl border-2 border-rose-400 bg-rose-50 shadow-md"
+    >
+      <header className="flex items-center justify-between border-b-2 border-rose-300 bg-rose-100 px-5 py-3">
+        <div className="flex items-center gap-2">
+          <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
+            High Priority
+          </span>
+          <h2 className="text-base font-semibold text-rose-900">
+            {alerts.length === 1
+              ? "Your child reported a message"
+              : `${alerts.length} messages reported by your child`}
+          </h2>
+        </div>
+      </header>
+
+      <ul className="divide-y divide-rose-200">
+        {alerts.map((a) => (
+          <HighPriorityAlertCard
+            key={`${a.report_id ?? "unknown"}:${a._receivedAt}`}
+            alert={a}
+            onDismiss={() => dismiss(a.report_id, a._receivedAt)}
+          />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function HighPriorityAlertCard({ alert, onDismiss }) {
+  const snapshot = Array.isArray(alert.context_snapshot) ? alert.context_snapshot : [];
+  const reportedId = alert.message_id;
+
+  return (
+    <li className="px-5 py-4">
+      <div className="flex items-start justify-between gap-3">
+        <div className="text-sm text-rose-900">
+          <p className="font-semibold">Reason from reporter:</p>
+          <p className="mt-0.5 whitespace-pre-wrap break-words text-rose-800">
+            {typeof alert.reason === "string" ? alert.reason : "(no reason)"}
+          </p>
+          <p className="mt-1 text-xs text-rose-700">
+            Reported {formatRelative(alert.reported_at)}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onDismiss}
+          className="shrink-0 rounded-lg border border-rose-300 bg-white px-3 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50 focus:outline-none focus:ring-2 focus:ring-rose-300"
+        >
+          Dismiss
+        </button>
+      </div>
+
+      {snapshot.length > 0 && (
+        <div className="mt-3 rounded-lg border border-rose-200 bg-white p-3">
+          <p className="mb-2 text-[10px] font-semibold uppercase tracking-wide text-rose-500">
+            Conversation context (last {snapshot.length})
+          </p>
+          <ul className="space-y-2">
+            {snapshot.map((m) => {
+              const content = typeof m?.content === "string" ? m.content : "";
+              const rtl = isArabic(content);
+              const isReported = m?.id && m.id === reportedId;
+              return (
+                <li
+                  key={m?.id ?? Math.random()}
+                  className={
+                    "rounded-md border p-2 text-sm " +
+                    (isReported
+                      ? "border-rose-400 bg-rose-50 text-rose-900"
+                      : "border-slate-200 bg-slate-50 text-slate-800")
+                  }
+                >
+                  <div className="flex items-center justify-between text-[10px] uppercase tracking-wide text-slate-500">
+                    <span>{shortId(m?.sender_id)} → {shortId(m?.receiver_id)}</span>
+                    <span>
+                      {isReported && (
+                        <span className="mr-2 rounded bg-rose-600 px-1.5 py-0.5 font-bold text-white">
+                          REPORTED
+                        </span>
+                      )}
+                      {formatRelative(m?.created_at)}
+                    </span>
+                  </div>
+                  <p
+                    dir={rtl ? "rtl" : "ltr"}
+                    lang={rtl ? "ar" : undefined}
+                    className="mt-1 whitespace-pre-wrap break-words"
+                  >
+                    {content}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
         </div>
       )}
     </li>
