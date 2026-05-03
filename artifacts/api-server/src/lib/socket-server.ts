@@ -218,6 +218,24 @@ function registerSendMessage(socket: Socket, _io: SocketIOServer) {
   );
 }
 
+// ─── Module-level handle for routes that need to push events ───────────────
+// HTTP routes that want to emit (e.g. the /report route emitting a
+// high_priority_alert into a parent's room) reach the io instance through
+// `getIo()` below. We deliberately keep this as a module-private cache
+// instead of an exported mutable binding so callers cannot accidentally
+// reassign it.
+//
+// Returns null when called before attachSocketServer (boot order, tests). The
+// route MUST treat null as "no socket available" and degrade gracefully —
+// the database update is the source of truth; the realtime push is a
+// best-effort UX accelerator. We never want a missing socket to fail an
+// otherwise-successful report.
+let cachedIo: SocketIOServer | null = null;
+
+export function getIo(): SocketIOServer | null {
+  return cachedIo;
+}
+
 export function attachSocketServer(
   httpServer: HttpServer,
   options: AttachSocketServerOptions = {},
@@ -229,6 +247,7 @@ export function attachSocketServer(
     },
     ...(options.path ? { path: options.path } : {}),
   });
+  cachedIo = io;
 
   io.on("connection", (socket) => {
     logger.info(
