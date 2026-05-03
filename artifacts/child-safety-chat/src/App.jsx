@@ -138,7 +138,13 @@ function RequireRole({ role, children }) {
 export default function App() {
   return (
     <AuthProvider>
-      <BrowserRouter>
+      {/*
+        basename strips Vite's BASE_URL trailing slash so React Router's
+        path matching works whether the app is mounted at "/" or
+        "/some-prefix/". Without this, hardcoded paths like "/login"
+        would escape the mount point on non-root deployments.
+      */}
+      <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, "")}>
         <AppShell>
           <Routes>
             <Route path="/" element={<HomeRedirect />} />
