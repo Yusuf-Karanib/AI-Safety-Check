@@ -11,6 +11,7 @@ import {
 import ParentDashboard from "./components/ParentDashboard.jsx";
 import ChildChat from "./components/ChildChat.jsx";
 import LandingPage from "./components/LandingPage.jsx";
+import LanguageSwitcher from "./components/LanguageSwitcher.jsx";
 
 // ─── App ───────────────────────────────────────────────────────────────────
 // Wires three concerns together:
@@ -207,20 +208,23 @@ function TopBar() {
           </span>
         )}
       </div>
-      {user && (
-        <div className="flex items-center gap-3 text-sm text-slate-600">
-          <span className="hidden sm:inline">
-            Signed in as <strong className="text-slate-900">{user.displayName || user.userId}</strong>
-          </span>
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-200"
-          >
-            Sign out
-          </button>
-        </div>
-      )}
+      <div className="flex items-center gap-3 text-sm text-slate-600">
+        <LanguageSwitcher />
+        {user && (
+          <>
+            <span className="hidden sm:inline">
+              Signed in as <strong className="text-slate-900">{user.displayName || user.userId}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+            >
+              Sign out
+            </button>
+          </>
+        )}
+      </div>
     </header>
   );
 }
@@ -357,7 +361,7 @@ function RoleOption({ label, description, value, current, onChange }) {
   return (
     <label
       className={
-        "cursor-pointer rounded-xl border p-3 text-left transition " +
+        "cursor-pointer rounded-xl border p-3 text-start transition " +
         (checked
           ? "border-indigo-500 bg-indigo-50 ring-2 ring-indigo-200"
           : "border-slate-300 bg-white hover:border-slate-400")

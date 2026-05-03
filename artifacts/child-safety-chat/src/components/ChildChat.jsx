@@ -331,8 +331,8 @@ export default function ChildChat({
 
 function MessageBubble({ message, isMine }) {
   const tone = isMine
-    ? "ml-auto bg-indigo-600 text-white"
-    : "mr-auto bg-white text-slate-900 border border-slate-200";
+    ? "ms-auto bg-indigo-600 text-white"
+    : "me-auto bg-white text-slate-900 border border-slate-200";
   return (
     <li className={"max-w-[75%] rounded-2xl px-3.5 py-2 shadow-sm " + tone}>
       <p className="whitespace-pre-wrap break-words text-sm">{message.content}</p>

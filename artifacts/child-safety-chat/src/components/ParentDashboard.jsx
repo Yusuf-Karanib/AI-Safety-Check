@@ -655,7 +655,7 @@ function HighPriorityAlertCard({ alert, onDismiss }) {
                     <span>{shortId(m?.sender_id)} → {shortId(m?.receiver_id)}</span>
                     <span>
                       {isReported && (
-                        <span className="mr-2 rounded bg-rose-600 px-1.5 py-0.5 font-bold text-white">
+                        <span className="me-2 rounded bg-rose-600 px-1.5 py-0.5 font-bold text-white">
                           REPORTED
                         </span>
                       )}
