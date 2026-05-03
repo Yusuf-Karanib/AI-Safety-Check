@@ -12,11 +12,6 @@ import {
 } from "./context-buffer";
 import { logger } from "./logger";
 import {
-  FREE_TIER_DAILY_LIMIT,
-  countSenderMessagesToday,
-  isParentPremium,
-} from "./payments";
-import {
   moderateImage,
   type AllowedImageMime,
   type ModerateImageResult,
@@ -57,17 +52,6 @@ export interface ParentAlert {
   translation: TranslationResult;
 }
 
-// Reason a message was short-circuited BEFORE moderation ran. Today's only
-// value is the free-tier daily cap; future quotas (per-conversation, abuse
-// throttles, etc.) should add new variants here rather than overload this one.
-export type BlockReason = "quota_exhausted_free_tier";
-
-export interface BlockedQuota {
-  reason: BlockReason;
-  daily_limit: number;
-  messages_today: number;
-}
-
 export interface ProcessMessageResult {
   status: SafetyStatus;
   original_text: string;
@@ -83,12 +67,6 @@ export interface ProcessMessageResult {
   coaching_tip?: string;
   karma?: KarmaUpdateResult;
   fragmented_bullying?: FragmentedBullyingDetection;
-  // CALLERS MUST CHECK THIS FIRST. When `blocked` is set, the engine
-  // short-circuited before any AI work; `status`, `flags`, etc. carry
-  // placeholder values and the message must NOT be forwarded to the
-  // recipient. The caller is responsible for surfacing a "you've used
-  // your daily limit" UX to the sender.
-  blocked?: BlockedQuota;
 }
 
 // ─── Language detection ──────────────────────────────────────────────────────
@@ -276,52 +254,6 @@ export async function processMessage(
   senderId?: string,
   connectionId?: string,
 ): Promise<ProcessMessageResult> {
-  // ── Step 0: Free-tier quota gate ──────────────────────────────────────────
-  // Non-premium senders are capped at FREE_TIER_DAILY_LIMIT messages per
-  // UAE-local day. We check BEFORE any Anthropic call so a quota-blocked
-  // child never costs us tokens, and BEFORE the regex/grooming scans so
-  // the sender's blocked-attempt history never enters the fragmented-
-  // bullying buffer (a quota-blocked attempt is not a real message and
-  // must not influence the next real one's verdict).
-  //
-  // Skipped when senderId is missing — anonymous/admin paths (e.g. the
-  // /api/check-message dry-run) intentionally bypass quota.
-  //
-  // Note on counts: countSenderMessagesToday excludes status='blocked'
-  // rows. AI-rejected outbound attempts are not counted against the
-  // user's quota; only successfully-sent (approved/flagged/Under_Review)
-  // messages do.
-  if (senderId) {
-    const premium = await isParentPremium(senderId);
-    if (!premium) {
-      const messagesToday = await countSenderMessagesToday(senderId);
-      if (messagesToday >= FREE_TIER_DAILY_LIMIT) {
-        logger.info(
-          {
-            senderId,
-            messagesToday,
-            limit: FREE_TIER_DAILY_LIMIT,
-          },
-          "quota_exhausted_free_tier",
-        );
-        return {
-          status: "Safe",
-          original_text: text,
-          suggested_text: null,
-          language: detectLanguage(text),
-          sentiment: "Neutral",
-          flags: [],
-          high_priority_alert: false,
-          blocked: {
-            reason: "quota_exhausted_free_tier",
-            daily_limit: FREE_TIER_DAILY_LIMIT,
-            messages_today: messagesToday,
-          },
-        };
-      }
-    }
-  }
-
   // ── Step 1: Language detection ────────────────────────────────────────────
   const language = detectLanguage(text);
 
