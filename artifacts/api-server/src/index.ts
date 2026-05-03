@@ -24,10 +24,12 @@ if (Number.isNaN(port) || port <= 0) {
 const httpServer = createServer(app);
 const io = attachSocketServer(httpServer);
 
-// Daily retention sweep (Supabase public.messages, 30-day cap). Started
-// alongside the HTTP listener so it shares the server's lifecycle. The
-// returned handle is stopped in gracefulShutdown so the cron timer doesn't
-// keep the event loop alive after SIGTERM.
+// Nightly retention sweep on public.messages. Per-status windows live in
+// retention-cron.ts (currently approved:30d, flagged:90d; blocked and
+// Under_Review are preserved). Started alongside the HTTP listener so it
+// shares the server's lifecycle. The returned handle is stopped in
+// gracefulShutdown so the cron timer doesn't keep the event loop alive
+// after SIGTERM.
 const retentionTask = startRetentionCron();
 
 httpServer.listen(port, (err?: Error) => {
