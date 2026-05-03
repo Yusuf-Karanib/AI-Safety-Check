@@ -26,60 +26,29 @@ pnpm workspace monorepo using TypeScript. Each package manages its own dependenc
 
 See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details.
 
-## Deferred work
+## Project policy: no payments / subscriptions / premium tiers
 
-### Stripe subscription integration (deferred)
+The user has explicitly directed that this codebase contain **no payment,
+subscription, or premium-status logic of any kind**. Earlier iterations
+scoped a Stripe subscription with an `is_premium` flag and a free-tier
+daily cap; that work has been fully removed (Stripe SDK uninstalled,
+`is_premium` column dropped, `lib/payments.ts` deleted, the engine quota
+gate removed).
 
-The user originally scoped a `$5/month per child` Stripe subscription with
-checkout, webhook, and an `is_premium` gate in the moderation engine. The
-Replit Stripe integration was proposed and **dismissed** by the user, so the
-real Stripe flow is on hold.
+Do not reintroduce any of:
+- a `stripe` (or other payments SDK) dependency
+- `is_premium` / `is_pro` / `subscription_*` / `plan_tier` columns
+- routes under `/api/payments/*` or webhook handlers for billing events
+- a `FREE_TIER_*` constant or any sender-count quota gate
 
-Current state of the premium feature:
-- `public.users.is_premium boolean not null default false` exists in
-  `schema.sql` (with a CHECK constraint pinning premium to parent rows).
-- `artifacts/api-server/src/lib/payments.ts` resolves a sender to its
-  parent's `is_premium` flag and counts the sender's daily messages.
-- The engine (`lib/process-message.ts`) gates non-premium senders at
-  `FREE_TIER_DAILY_LIMIT = 5` messages per UAE-local day.
-- `is_premium` is currently flipped **manually** via SQL in Supabase.
-
-When resuming Stripe work:
-1. Re-search the integrations and either accept the Replit Stripe connector
-   or have the user provide `STRIPE_SECRET_KEY` + `STRIPE_WEBHOOK_SECRET`
-   as environment secrets.
-2. The `stripe` SDK is already installed in
-   `artifacts/api-server/package.json`.
-3. Build `routes/payments.ts` with `POST /api/payments/checkout-session`
-   and `POST /api/payments/webhook` (the webhook MUST be registered with
-   `express.raw()` BEFORE `express.json()` in `app.ts`).
-4. On `checkout.session.completed`, set `users.is_premium = true` and store
-   `stripe_customer_id` / `stripe_subscription_id` (columns NOT yet in the
-   schema — add them then).
-5. Also handle `customer.subscription.deleted` to flip `is_premium` back
-   to false on cancellation; otherwise a cancelled user keeps unlimited
-   access.
+If a future user prompt reintroduces this scope, confirm with the user
+that the policy has changed before building.
 
 ## Known issues / project-wide debt
 
 These are pre-existing concerns flagged during code review that span more
 than one feature and are intentionally NOT fixed in single-prompt turns —
 they need their own scoped work.
-
-### Storage-layer divergence: Drizzle vs Supabase (HIGH)
-
-Two different daily-message-count sources exist in the codebase:
-- `artifacts/api-server/src/middleware/access-control.ts` counts via the
-  Drizzle `childMessagesTable` (Postgres via the `@workspace/db` package).
-- `artifacts/api-server/src/lib/payments.ts` counts via Supabase
-  `public.messages` (matches retention-cron, alert-dispatcher, and the
-  /api/report route, which are all on Supabase).
-
-A message that lands in one table is invisible to the other gate. Until
-the access-control middleware is migrated to Supabase (or both are
-unified behind a single count helper), the parent-defined per-day limit
-and the free-tier 5/day cap operate on different ledgers and a
-sufficiently-clever client could double-count or bypass one or the other.
 
 ### No JWT/session identity layer (MEDIUM)
 
@@ -88,9 +57,9 @@ Several routes that take a `senderId` accept it from the request body
 that user. Examples: `routes/image-moderation.ts` (multipart `senderId`
 field), `routes/process-message.ts` (JSON `senderId` field). A malicious
 caller can spoof another user's id to: (a) trigger a parent alert against
-someone else's account, (b) have their own messages counted under a
-premium user's quota, (c) write into another user's fragmented-bullying
-context buffer.
+someone else's account, (b) write into another user's fragmented-bullying
+context buffer, (c) impersonate another user across any senderId-keyed
+side effect.
 
 The fix is a JWT or signed-session middleware that attaches `req.userId`
 from a verified token and rejects body-supplied senderIds. The Socket.io
