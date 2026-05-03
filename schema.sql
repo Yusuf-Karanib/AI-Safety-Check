@@ -38,6 +38,16 @@ create table public.users (
   parent_id            uuid        references public.users(id) on delete set null,
   language_preference  text        not null default 'en'
                                    check (language_preference in ('en', 'ar')),
+  -- Subscription/premium flag. Lives on the PARENT row only; children
+  -- inherit by following parent_id at read time. The CHECK constraint
+  -- enforces that a child row never carries is_premium=true on its own,
+  -- which prevents accidental orphan-premium states if a parent is later
+  -- demoted (the parent-protection trigger above also blocks that path,
+  -- but defence-in-depth is cheap).
+  --
+  -- For now this column is flipped by hand (or by an admin SQL) — the
+  -- Stripe checkout / webhook integration is deferred (see replit.md).
+  is_premium           boolean     not null default false,
   created_at           timestamptz not null default now(),
 
   -- A child must have a parent_id; a parent must NOT have one.
@@ -46,8 +56,28 @@ create table public.users (
     (role = 'parent' and parent_id is null)
   ),
   -- Prevent self-parenting.
-  constraint users_no_self_parent check (id <> parent_id)
+  constraint users_no_self_parent check (id <> parent_id),
+  -- Premium status only meaningful on parent rows.
+  constraint users_premium_only_on_parents check (
+    is_premium = false or role = 'parent'
+  )
 );
+
+-- For dev DBs that pre-date the is_premium column, run this once. Idempotent
+-- via IF NOT EXISTS so it is safe to leave in the file even after the column
+-- is part of the base CREATE TABLE above.
+alter table public.users
+  add column if not exists is_premium boolean not null default false;
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint where conname = 'users_premium_only_on_parents'
+  ) then
+    alter table public.users
+      add constraint users_premium_only_on_parents
+      check (is_premium = false or role = 'parent');
+  end if;
+end$$;
 
 create index users_parent_id_idx on public.users(parent_id);
 

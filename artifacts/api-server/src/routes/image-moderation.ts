@@ -8,11 +8,16 @@ import {
   AnimatedImageError,
   compressImage,
   isAllowedImageMime,
-  moderateImage,
   sniffImageMime,
   UnrecognisedImageError,
   type AllowedImageMime,
 } from "../lib/image-moderation";
+// Route the scan through the engine wrapper instead of calling
+// moderateImage directly. The wrapper fires a critical-alert dispatch
+// (reportHandler / alert-dispatcher) on a genuine "unsafe" rejection so
+// the parent learns about the attempted unsafe upload — we don't want
+// that hookup duplicated in every entry point that scans an image.
+import { moderateImageWithAlert } from "../lib/process-message";
 
 const router = Router();
 
@@ -184,9 +189,28 @@ async function handleUpload(req: Request, res: Response): Promise<void> {
   );
 
   // ── Step 2: moderate (Anthropic Vision) ────────────────────────────────
-  const verdict = await moderateImage({
+  // senderId / connectionId arrive as multipart form fields alongside the
+  // file. When present, the engine wrapper will fire a parent alert if
+  // the scan returns a genuine "unsafe" verdict; when absent (e.g. an
+  // admin-side scan or a dev probe), the alert is skipped.
+  const body = (req.body ?? {}) as {
+    senderId?: unknown;
+    connectionId?: unknown;
+  };
+  const senderId =
+    typeof body.senderId === "string" && body.senderId.length > 0
+      ? body.senderId
+      : undefined;
+  const connectionId =
+    typeof body.connectionId === "string" && body.connectionId.length > 0
+      ? body.connectionId
+      : undefined;
+
+  const verdict = await moderateImageWithAlert({
     base64: compressed.base64,
     mediaType: compressed.mediaType,
+    senderId,
+    connectionId,
   });
 
   if (!verdict.isSafe) {

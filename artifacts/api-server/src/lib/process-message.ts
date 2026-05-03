@@ -11,6 +11,16 @@ import {
   type FragmentedBullyingDetection,
 } from "./context-buffer";
 import { logger } from "./logger";
+import {
+  FREE_TIER_DAILY_LIMIT,
+  countSenderMessagesToday,
+  isParentPremium,
+} from "./payments";
+import {
+  moderateImage,
+  type AllowedImageMime,
+  type ModerateImageResult,
+} from "./image-moderation";
 
 export type { GroomingPatternType } from "./safety-scanner";
 
@@ -47,6 +57,17 @@ export interface ParentAlert {
   translation: TranslationResult;
 }
 
+// Reason a message was short-circuited BEFORE moderation ran. Today's only
+// value is the free-tier daily cap; future quotas (per-conversation, abuse
+// throttles, etc.) should add new variants here rather than overload this one.
+export type BlockReason = "quota_exhausted_free_tier";
+
+export interface BlockedQuota {
+  reason: BlockReason;
+  daily_limit: number;
+  messages_today: number;
+}
+
 export interface ProcessMessageResult {
   status: SafetyStatus;
   original_text: string;
@@ -62,6 +83,12 @@ export interface ProcessMessageResult {
   coaching_tip?: string;
   karma?: KarmaUpdateResult;
   fragmented_bullying?: FragmentedBullyingDetection;
+  // CALLERS MUST CHECK THIS FIRST. When `blocked` is set, the engine
+  // short-circuited before any AI work; `status`, `flags`, etc. carry
+  // placeholder values and the message must NOT be forwarded to the
+  // recipient. The caller is responsible for surfacing a "you've used
+  // your daily limit" UX to the sender.
+  blocked?: BlockedQuota;
 }
 
 // ─── Language detection ──────────────────────────────────────────────────────
@@ -249,6 +276,52 @@ export async function processMessage(
   senderId?: string,
   connectionId?: string,
 ): Promise<ProcessMessageResult> {
+  // ── Step 0: Free-tier quota gate ──────────────────────────────────────────
+  // Non-premium senders are capped at FREE_TIER_DAILY_LIMIT messages per
+  // UAE-local day. We check BEFORE any Anthropic call so a quota-blocked
+  // child never costs us tokens, and BEFORE the regex/grooming scans so
+  // the sender's blocked-attempt history never enters the fragmented-
+  // bullying buffer (a quota-blocked attempt is not a real message and
+  // must not influence the next real one's verdict).
+  //
+  // Skipped when senderId is missing — anonymous/admin paths (e.g. the
+  // /api/check-message dry-run) intentionally bypass quota.
+  //
+  // Note on counts: countSenderMessagesToday excludes status='blocked'
+  // rows. AI-rejected outbound attempts are not counted against the
+  // user's quota; only successfully-sent (approved/flagged/Under_Review)
+  // messages do.
+  if (senderId) {
+    const premium = await isParentPremium(senderId);
+    if (!premium) {
+      const messagesToday = await countSenderMessagesToday(senderId);
+      if (messagesToday >= FREE_TIER_DAILY_LIMIT) {
+        logger.info(
+          {
+            senderId,
+            messagesToday,
+            limit: FREE_TIER_DAILY_LIMIT,
+          },
+          "quota_exhausted_free_tier",
+        );
+        return {
+          status: "Safe",
+          original_text: text,
+          suggested_text: null,
+          language: detectLanguage(text),
+          sentiment: "Neutral",
+          flags: [],
+          high_priority_alert: false,
+          blocked: {
+            reason: "quota_exhausted_free_tier",
+            daily_limit: FREE_TIER_DAILY_LIMIT,
+            messages_today: messagesToday,
+          },
+        };
+      }
+    }
+  }
+
   // ── Step 1: Language detection ────────────────────────────────────────────
   const language = detectLanguage(text);
 
@@ -435,4 +508,75 @@ export async function processMessage(
   if (fragmented) result.fragmented_bullying = fragmented;
 
   return result;
+}
+
+// ─── Image moderation with alert dispatch ───────────────────────────────────
+// Engine-level wrapper around lib/image-moderation.moderateImage. The route
+// layer calls this instead of moderateImage directly so the "scan failed →
+// page the parent via reportHandler" hookup lives centrally rather than
+// being duplicated at every entry point that scans an image.
+//
+// Why we only fire on `failureMode === "unsafe"`:
+//   The scan returns isSafe:false in two cases. One is a genuine policy
+//   rejection — the model said "this image contains nudity / weapons /
+//   etc.". The other is an INFRASTRUCTURE failure — Anthropic 5xx,
+//   unparseable response, network blip — where we couldn't tell what was
+//   in the image. Paging a parent on the latter would erode trust in the
+//   alert channel ("my parent gets an SMS every time the AI provider
+//   hiccups"). We dispatch ONLY when the model affirmatively rejected
+//   the image; infra failures are surfaced to the caller via the same
+//   ModerateImageResult and turned into a 503 by the HTTP layer.
+//
+// The dispatch is fire-and-forget (dispatchCriticalAlertAsync swallows
+// its own errors). We return the verdict synchronously so the route layer
+// can shape its HTTP response correctly without waiting on Resend/Twilio.
+export interface ModerateImageWithAlertInput {
+  base64: string;
+  mediaType: AllowedImageMime;
+  // When provided, an unsafe scan triggers an alert. When absent (e.g.
+  // an admin-side scan or an unauthenticated dev test), the alert is
+  // skipped — the dispatcher needs a senderId to look up parent contacts.
+  senderId?: string;
+  connectionId?: string;
+  language?: DetectedLanguage;
+}
+
+export async function moderateImageWithAlert(
+  input: ModerateImageWithAlertInput,
+): Promise<ModerateImageResult> {
+  const verdict = await moderateImage({
+    base64: input.base64,
+    mediaType: input.mediaType,
+  });
+
+  if (
+    !verdict.isSafe &&
+    verdict.failureMode === "unsafe" &&
+    input.senderId
+  ) {
+    dispatchCriticalAlertAsync({
+      senderId: input.senderId,
+      connectionId: input.connectionId,
+      // The dispatcher renders this excerpt into the parent's email/SMS
+      // body. We synthesise a description rather than shipping a base64
+      // payload over Twilio (≤160 char SMS) — the parent gets enough
+      // context to investigate without the alert channel becoming a
+      // covert image-exfiltration path.
+      originalText: `[Image upload blocked by safety review] ${verdict.reason}`,
+      language: input.language ?? "en",
+      status: "Unsafe",
+      flags: ["inappropriate"],
+      sentiment: "Neutral",
+    });
+    logger.warn(
+      {
+        senderId: input.senderId,
+        categories: verdict.categories,
+        reason: verdict.reason,
+      },
+      "image_moderation_alert_dispatched",
+    );
+  }
+
+  return verdict;
 }
