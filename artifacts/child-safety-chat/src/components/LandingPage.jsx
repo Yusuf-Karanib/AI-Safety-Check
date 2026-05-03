@@ -63,7 +63,7 @@ function Hero() {
               className="inline-flex items-center justify-center rounded-xl bg-indigo-600 px-6 py-3 text-base font-semibold text-white shadow-sm transition hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-300 focus:ring-offset-2"
             >
               Get Started
-              <span aria-hidden="true" className="ml-2">→</span>
+              <span aria-hidden="true" className="ms-2">→</span>
             </Link>
             <a
               href="#how-it-works"
@@ -217,7 +217,7 @@ function ClosingCTA() {
             className="inline-flex items-center justify-center rounded-xl bg-indigo-600 px-6 py-3 text-base font-semibold text-white shadow-sm transition hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-300 focus:ring-offset-2"
           >
             Get Started
-            <span aria-hidden="true" className="ml-2">→</span>
+            <span aria-hidden="true" className="ms-2">→</span>
           </Link>
         </div>
       </div>
