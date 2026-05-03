@@ -7,6 +7,7 @@ import processMessageRouter from "./process-message";
 import sentimentRouter from "./sentiment";
 import coachRouter from "./coach";
 import vibeCheckRouter from "./vibe-check";
+import imageModerationRouter from "./image-moderation";
 import usageLimitsRouter from "./usage-limits";
 import karmaRouter from "./karma";
 import parentContactsRouter from "./parent-contacts";
@@ -51,5 +52,6 @@ router.use(processMessageRouter);
 router.use(sentimentRouter);
 router.use(coachRouter);
 router.use(vibeCheckRouter);
+router.use(imageModerationRouter);
 
 export default router;
