@@ -3,6 +3,7 @@ import cors from "cors";
 import pinoHttp from "pino-http";
 import router from "./routes";
 import { logger } from "./lib/logger";
+import { errorHandler } from "./middleware/error-handler";
 
 const app: Express = express();
 
@@ -38,5 +39,14 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
 app.use("/api", router);
+
+// Global error handler — MUST be last. Catches:
+//   - Anthropic SDK throws (connection failures, timeouts, API errors)
+//     auto-bubbled from async route handlers (Express 5 behavior).
+//   - express.json() body-parse errors (malformed JSON → SyntaxError).
+//   - Any other unhandled exception in route handlers or middleware.
+// Returns the spec-fixed body { status: "error", message: "System
+// processing delay" } and logs the full error+stack via pino.
+app.use(errorHandler);
 
 export default app;
