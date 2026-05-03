@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import app from "./app";
 import { logger } from "./lib/logger";
 import { attachSocketServer } from "./lib/socket-server";
+import { startRetentionCron } from "./lib/retention-cron";
 
 const rawPort = process.env["PORT"];
 
@@ -22,6 +23,12 @@ if (Number.isNaN(port) || port <= 0) {
 // can't route to).
 const httpServer = createServer(app);
 const io = attachSocketServer(httpServer);
+
+// Daily retention sweep (Supabase public.messages, 30-day cap). Started
+// alongside the HTTP listener so it shares the server's lifecycle. The
+// returned handle is stopped in gracefulShutdown so the cron timer doesn't
+// keep the event loop alive after SIGTERM.
+const retentionTask = startRetentionCron();
 
 httpServer.listen(port, (err?: Error) => {
   if (err) {
@@ -49,6 +56,12 @@ function gracefulShutdown(signal: string) {
     process.exit(1);
   }, SHUTDOWN_TIMEOUT_MS);
   forceExit.unref();
+
+  // Stop the cron timer first so it cannot kick off a new sweep mid-shutdown.
+  // node-cron .stop() is synchronous and idempotent.
+  if (retentionTask) {
+    retentionTask.stop();
+  }
 
   io.close(() => {
     httpServer.close((err) => {
