@@ -148,7 +148,14 @@ export default function App() {
       <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, "")}>
         <AppShell>
           <Routes>
-            <Route path="/" element={<HomeRedirect />} />
+            {/*
+              Public routes — no auth check. "/" always shows the public
+              marketing page, even for signed-in users (per spec: "/ and
+              /login are fully public"). Signed-in users who deliberately
+              navigate here will see the landing page; their session is
+              not disturbed.
+            */}
+            <Route path="/" element={<LandingPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route
               path="/parent"
@@ -172,15 +179,6 @@ export default function App() {
       </BrowserRouter>
     </AuthProvider>
   );
-}
-
-function HomeRedirect() {
-  const { user } = useAuth();
-  // Public visitors see the marketing landing page. Signed-in users skip
-  // past it and get bounced to their role's home so they don't have to
-  // click through a marketing page every refresh.
-  if (!user) return <LandingPage />;
-  return <Navigate to={user.role === "parent" ? "/parent" : "/child"} replace />;
 }
 
 function AppShell({ children }) {
@@ -230,7 +228,10 @@ function TopBar() {
 // ─── Login page ────────────────────────────────────────────────────────────
 
 function LoginPage() {
-  const { isAuthenticated, login, user } = useAuth();
+  // Per spec: /login is fully public. Even an already-authenticated user
+  // can land here (e.g. to switch roles or re-sign-in for the demo) and
+  // will see the form. Successful submit replaces the existing session.
+  const { login } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -239,12 +240,6 @@ function LoginPage() {
   const [userId, setUserId] = useState("");
   const [partnerId, setPartnerId] = useState("");
   const [error, setError] = useState(null);
-
-  // If already signed in, send them to their home.
-  if (isAuthenticated) {
-    const dest = user?.role === "parent" ? "/parent" : "/child";
-    return <Navigate to={dest} replace />;
-  }
 
   const handleSubmit = (e) => {
     e.preventDefault();
